@@ -12,7 +12,7 @@
    esqueleto salvo é usado.
    ========================================================================== */
 
-const CACHE = 'siga-rotas-v20';
+const CACHE = 'siga-rotas-v21';
 
 /** Arquivos do esqueleto do aplicativo. */
 const ESQUELETO = [

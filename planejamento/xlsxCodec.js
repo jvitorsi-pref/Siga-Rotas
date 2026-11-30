@@ -15,7 +15,7 @@
  */
 
 import { strFromU8, strToU8, unzipSync, zipSync } from './vendor/fflate.mjs';
-import { formatarDataIsoDia } from './modeloVisitas.js';
+import { formatarDataIsoDia, formatarDataPtBr } from './modeloVisitas.js';
 
 function normalizarBytes(entrada) {
   if (!entrada) return null;
@@ -458,33 +458,25 @@ export function gerarModeloXlsxBuffer() {
     'id_paciente',
     'nome_paciente',
     'endereco_digital',
-    'latitude',
-    'longitude',
-    'endereco',
-    'microarea',
-    'data_prevista',
-    'ultima_visita',
     'prioridade',
-    'planejada',
-    'status_visita',
-    'observacoes',
+    'ultima_visita',
+    'condicao',
+    'ordem_planejamento',
+    'visitado',
   ];
 
   const abaCronograma = [cabecalho];
   const abaInstrucoes = [
     ['Coluna', 'Obrigatória?', 'Formato / Descrição', 'Exemplo fictício (não importar como paciente real)'],
-    ['id_paciente', 'Recomendada', 'Código ou prontuário do paciente para evitar duplicidades', 'EXEMPLO-SUBSTITUIR'],
+    ['id_paciente', 'Recomendada', 'Identificador único do paciente/domicílio para evitar duplicidades na reimportação', 'EXEMPLO-SUBSTITUIR'],
     ['nome_paciente', 'Sim', 'Nome de identificação da pessoa/domicílio', 'Paciente Exemplo (Substituir)'],
     ['endereco_digital', 'Sim (ou lat/lon)', 'Plus Code / CEP Digital de Santo André (ex.: 8FP9+J6 ou 588M8FP9+J6)', '8FP9+J6'],
-    ['latitude / longitude', 'Opcional se houver Plus Code', 'Coordenadas decimais WGS84 (ex.: -23.6639 e -46.5318)', '-23.6639 / -46.5318'],
-    ['endereco', 'Opcional', 'Logradouro, número e referência visual para o ACS', 'Rua de Exemplo, 100'],
-    ['microarea', 'Opcional', 'Microárea ou equipe de referência', 'MA-01'],
-    ['data_prevista', 'Opcional', 'Data planejada da visita (DD/MM/AAAA ou AAAA-MM-DD)', '25/11/2026'],
-    ['ultima_visita', 'Opcional', 'Data da última visita realizada (para medir dias sem visita)', '10/10/2026'],
-    ['prioridade', 'Opcional', 'Prioridade do cronograma: alta, media ou baixa', 'alta'],
-    ['planejada', 'Opcional', 'SIM para visita do cronograma; NAO para base territorial próxima (sugestões oportunísticas)', 'SIM'],
-    ['status_visita', 'Opcional', 'planejada, realizada ou nao_realizada', 'planejada'],
-    ['observacoes', 'Opcional', 'Observações livres da agenda (sem regras clínicas automáticas)', 'Horário preferencial manhã'],
+    ['prioridade', 'Opcional', 'Prioridade informada: alta, media ou baixa (padrão media)', 'alta'],
+    ['ultima_visita', 'Opcional', 'Data da última visita efetiva (DD/MM/AAAA ou AAAA-MM-DD); vazio se ausente', '10/10/2026'],
+    ['condicao', 'Opcional', 'Informações e condições relevantes cadastradas pelo ACS (sem diagnóstico automático)', 'Acamado / acompanhamento'],
+    ['ordem_planejamento', 'Opcional', 'Número inteiro positivo (1, 2, 3...) para pacientes planejados; vazio para base de recomendações', '1'],
+    ['visitado', 'Opcional', 'SIM para visita efetivamente realizada; NAO para pendente/não realizada (padrão NAO)', 'NAO'],
+    ['latitude / longitude / endereco / microarea / observacoes', 'Opcionais extras', 'Colunas adicionais reconhecidas e preservadas automaticamente na exportação', '-23.6639 / -46.5318'],
   ];
 
   const arquivos = {
@@ -531,4 +523,191 @@ export function gerarModeloXlsxBuffer() {
 export function gerarModeloPlanilhaVisitasXlsx() {
   return gerarModeloXlsxBuffer();
 }
+
+export function exportarPlanilhaVisitasXlsx(
+  plano,
+  { apenasNaoVisitados = false, agora = Date.now() } = {},
+) {
+  const pacientesBrutos = Array.isArray(plano?.pacientes) ? plano.pacientes : [];
+  const visitasPorPaciente = new Map();
+  for (const v of Array.isArray(plano?.visitas) ? plano.visitas : []) {
+    const k = v?.pacienteId || v?.idPaciente || v?.id;
+    if (k) visitasPorPaciente.set(k, v);
+  }
+
+  const consolidados = pacientesBrutos.map((p) => {
+    const v = visitasPorPaciente.get(p.id) || visitasPorPaciente.get(p.idPaciente) || null;
+    const visitado = Boolean(
+      v?.visitado === true ||
+        v?.status === 'realizada' ||
+        (v == null && p.visitado === true),
+    );
+    const ordemBruta =
+      v && v.ordemPlanejamento !== undefined
+        ? v.ordemPlanejamento
+        : p.ordemPlanejamento ?? null;
+    const ordemPlanejamento =
+      Number.isInteger(Number(ordemBruta)) && Number(ordemBruta) >= 1
+        ? Number(ordemBruta)
+        : null;
+    const ultimaVisitaEm = v?.ultimaVisitaEm || p.ultimaVisitaEm || null;
+    const prioridade =
+      v?.prioridadeCronograma ||
+      p.prioridadeCronograma ||
+      p.prioridade ||
+      'media';
+    const condicao = v?.condicao ?? p.condicao ?? '';
+    const enderecoTexto = v?.enderecoTexto ?? p.enderecoTexto ?? '';
+    const microarea = v?.microarea ?? p.microarea ?? '';
+    const observacoes = v?.observacoes ?? p.observacoes ?? '';
+    const extras = { ...(p.extras || {}), ...(v?.extras || {}) };
+    return {
+      ...p,
+      prioridade,
+      condicao,
+      ordemPlanejamento,
+      visitado,
+      ultimaVisitaEm,
+      enderecoTexto,
+      microarea,
+      observacoes,
+      extras,
+    };
+  });
+
+  const filtrados = apenasNaoVisitados
+    ? consolidados.filter((item) => !item.visitado)
+    : consolidados;
+
+  filtrados.sort((a, b) => {
+    const aPendPlan = !a.visitado && a.ordemPlanejamento != null ? 0 : !a.visitado ? 1 : 2;
+    const bPendPlan = !b.visitado && b.ordemPlanejamento != null ? 0 : !b.visitado ? 1 : 2;
+    if (aPendPlan !== bPendPlan) return aPendPlan - bPendPlan;
+    if (a.ordemPlanejamento != null && b.ordemPlanejamento != null) {
+      return a.ordemPlanejamento - b.ordemPlanejamento;
+    }
+    return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+  });
+
+  const temEnderecoTexto = consolidados.some((p) => String(p.enderecoTexto || '').trim() !== '');
+  const temMicroarea = consolidados.some((p) => String(p.microarea || '').trim() !== '');
+  const temObservacoes = consolidados.some((p) => String(p.observacoes || '').trim() !== '');
+  const temCoords = consolidados.some(
+    (p) => Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)),
+  );
+  const colunasExtras = [];
+  const vistasExtras = new Set();
+  for (const p of consolidados) {
+    for (const k of Object.keys(p.extras || {})) {
+      if (!vistasExtras.has(k)) {
+        vistasExtras.add(k);
+        colunasExtras.push(k);
+      }
+    }
+  }
+
+  const cabecalho = [
+    'id_paciente',
+    'nome_paciente',
+    'endereco_digital',
+    'prioridade',
+    'ultima_visita',
+    'condicao',
+    'ordem_planejamento',
+    'visitado',
+  ];
+  if (temCoords) cabecalho.push('latitude', 'longitude');
+  if (temEnderecoTexto) cabecalho.push('endereco');
+  if (temMicroarea) cabecalho.push('microarea');
+  if (temObservacoes) cabecalho.push('observacoes');
+  for (const colExtra of colunasExtras) cabecalho.push(colExtra);
+
+  const linhas = [cabecalho];
+  for (const p of filtrados) {
+    const ultimaIso = formatarDataIsoDia(p.ultimaVisitaEm);
+    const row = [
+      p.idPaciente || p.id || '',
+      p.nome || '',
+      p.enderecoDigital || p.codigoCompleto || '',
+      p.prioridade || 'media',
+      ultimaIso ? formatarDataPtBr(ultimaIso) : '',
+      p.condicao || '',
+      p.ordemPlanejamento != null ? p.ordemPlanejamento : '',
+      p.visitado ? 'SIM' : 'NÃO',
+    ];
+    if (temCoords) {
+      row.push(
+        Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : '',
+        Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : '',
+      );
+    }
+    if (temEnderecoTexto) row.push(p.enderecoTexto || '');
+    if (temMicroarea) row.push(p.microarea || '');
+    if (temObservacoes) row.push(p.observacoes || '');
+    for (const colExtra of colunasExtras) {
+      const val = p.extras?.[colExtra];
+      row.push(val != null ? val : '');
+    }
+    linhas.push(row);
+  }
+
+  const totalVisitados = consolidados.filter((p) => p.visitado).length;
+  const totalPendentes = consolidados.length - totalVisitados;
+  const totalPlanejadosPendentes = consolidados.filter(
+    (p) => !p.visitado && p.ordemPlanejamento != null,
+  ).length;
+
+  const abaResumo = [
+    ['Campo', 'Valor'],
+    ['Tipo de exportação', apenasNaoVisitados ? 'Somente não visitados (NÃO)' : 'Planilha completa atualizada'],
+    ['Total de pacientes no ciclo', consolidados.length],
+    ['Registros neste arquivo', filtrados.length],
+    ['Planejados pendentes (com ordem)', totalPlanejadosPendentes],
+    ['Visitados (SIM)', totalVisitados],
+    ['Não visitados (NÃO)', totalPendentes],
+    ['Capacidade configurada', plano?.capacidadeVisitas != null ? plano.capacidadeVisitas : 'Livre'],
+    ['Data da exportação', formatarDataPtBr(formatarDataIsoDia(new Date(agora)))],
+  ];
+
+  const arquivos = {
+    '[Content_Types].xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '</Types>',
+    ),
+    '_rels/.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>',
+    ),
+    'xl/workbook.xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets>' +
+        '<sheet name="Cronograma" sheetId="1" r:id="rId1"/>' +
+        '<sheet name="Resumo" sheetId="2" r:id="rId2"/>' +
+        '</sheets>' +
+        '</workbook>',
+    ),
+    'xl/_rels/workbook.xml.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
+        '</Relationships>',
+    ),
+    'xl/worksheets/sheet1.xml': strToU8(gerarSheetXml(linhas)),
+    'xl/worksheets/sheet2.xml': strToU8(gerarSheetXml(abaResumo)),
+  };
+
+  return zipSync(arquivos);
+}
+
 

@@ -27,6 +27,7 @@ export const PRIORIDADE_CRONOGRAMA = Object.freeze({
 });
 
 export const TIPOS_PERIODO = Object.freeze({
+  LIVRE: 'livre',
   DIARIO: 'diario',
   SEMANAL: 'semanal',
   QUINZENAL: 'quinzenal',
@@ -36,21 +37,28 @@ export const TIPOS_PERIODO = Object.freeze({
 });
 
 export const PERIODOS_PLANEJAMENTO = Object.freeze({
+  LIVRE: 'livre',
   DIARIO: 'diario',
   SEMANAL: 'semanal',
   QUINZENAL: 'quinzenal',
   MENSAL: 'mensal',
+  PERSONALIZADO: 'personalizado',
 });
 
 export const ROTULOS_PERIODO = Object.freeze({
+  livre: 'Livre',
   diario: 'Diário',
   semanal: 'Semanal',
   quinzenal: 'Quinzenal',
   mensal: 'Mensal',
+  personalizado: 'Personalizado',
 });
 
 export function normalizarPeriodoPlanejamento(valor) {
   const txt = String(valor || '').trim().toLowerCase();
+  if (txt === 'livre' || txt === 'aberto' || txt === 'sem_ciclo' || txt === 'capacidade') {
+    return PERIODOS_PLANEJAMENTO.LIVRE;
+  }
   if (txt === 'diario' || txt === 'diário' || txt === '1d' || txt === 'dia') {
     return PERIODOS_PLANEJAMENTO.DIARIO;
   }
@@ -60,7 +68,13 @@ export function normalizarPeriodoPlanejamento(valor) {
   if (txt === 'mensal' || txt === 'mes' || txt === 'mês' || txt === '30d') {
     return PERIODOS_PLANEJAMENTO.MENSAL;
   }
-  return PERIODOS_PLANEJAMENTO.SEMANAL;
+  if (txt === 'personalizado' || txt === 'dias' || txt === 'custom') {
+    return PERIODOS_PLANEJAMENTO.PERSONALIZADO;
+  }
+  if (txt === 'semanal' || txt === '7d' || txt === 'semana') {
+    return PERIODOS_PLANEJAMENTO.SEMANAL;
+  }
+  return PERIODOS_PLANEJAMENTO.LIVRE;
 }
 
 export const META_STATUS_VISITA = Object.freeze({
@@ -201,10 +215,11 @@ export function somarDiasIso(isoDia, dias) {
 
 export function criarPeriodoPlanejamento(config = {}, referenciaMs = Date.now()) {
   const hojeIso = formatarDataIsoDia(new Date(referenciaMs)) || '2026-01-01';
-  const tipoRaw = String(config?.tipo || TIPOS_PERIODO.DIAS).trim().toLowerCase();
+  const tipoRaw = String(config?.tipo || TIPOS_PERIODO.LIVRE).trim().toLowerCase();
 
   let tipo = TIPOS_PERIODO.DIAS;
   if (
+    tipoRaw === TIPOS_PERIODO.LIVRE ||
     tipoRaw === TIPOS_PERIODO.DIARIO ||
     tipoRaw === TIPOS_PERIODO.SEMANAL ||
     tipoRaw === TIPOS_PERIODO.QUINZENAL ||
@@ -216,18 +231,34 @@ export function criarPeriodoPlanejamento(config = {}, referenciaMs = Date.now())
   }
 
   let quantidadeDias = Number(config?.quantidadeDias);
-  if (tipo === TIPOS_PERIODO.DIARIO && !Number.isFinite(quantidadeDias)) quantidadeDias = 1;
-  else if (tipo === TIPOS_PERIODO.SEMANAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 7;
-  else if (tipo === TIPOS_PERIODO.QUINZENAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 15;
-  else if (tipo === TIPOS_PERIODO.MENSAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 30;
-  if (!Number.isFinite(quantidadeDias) || quantidadeDias < 1) quantidadeDias = 14;
-  quantidadeDias = Math.min(365, Math.max(1, Math.round(quantidadeDias)));
+  if (tipo === TIPOS_PERIODO.LIVRE) {
+    quantidadeDias = Number.isFinite(quantidadeDias) && quantidadeDias >= 1
+      ? Math.min(365, Math.round(quantidadeDias))
+      : null;
+  } else {
+    if (tipo === TIPOS_PERIODO.DIARIO && !Number.isFinite(quantidadeDias)) quantidadeDias = 1;
+    else if (tipo === TIPOS_PERIODO.SEMANAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 7;
+    else if (tipo === TIPOS_PERIODO.QUINZENAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 15;
+    else if (tipo === TIPOS_PERIODO.MENSAL && !Number.isFinite(quantidadeDias)) quantidadeDias = 30;
+    if (!Number.isFinite(quantidadeDias) || quantidadeDias < 1) quantidadeDias = 14;
+    quantidadeDias = Math.min(365, Math.max(1, Math.round(quantidadeDias)));
+  }
 
   let dataInicio = formatarDataIsoDia(config?.dataInicio) || hojeIso;
   let dataFim = formatarDataIsoDia(config?.dataFim);
 
+  if (tipo === TIPOS_PERIODO.LIVRE && !dataFim && quantidadeDias == null) {
+    return {
+      tipo,
+      quantidadeDias: null,
+      dataInicio,
+      dataFim: null,
+      rotulo: String(config?.rotulo || '').trim() || 'Ciclo livre (definido pelo ACS)',
+    };
+  }
+
   if (!dataFim) {
-    dataFim = somarDiasIso(dataInicio, quantidadeDias - 1);
+    dataFim = somarDiasIso(dataInicio, (quantidadeDias || 1) - 1);
   } else {
     const diff = diasEntreDatas(dataInicio, dataFim);
     if (diff != null && diff < 0) {
@@ -252,6 +283,107 @@ export function criarPeriodoPlanejamento(config = {}, referenciaMs = Date.now())
     dataInicio,
     dataFim,
     rotulo: String(config?.rotulo || '').trim() || rotuloPadrao,
+  };
+}
+
+export function normalizarCapacidadeVisitas(valor) {
+  if (valor == null || String(valor).trim() === '') return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n) || n < 1) return null;
+  return Math.min(1000, Math.round(n));
+}
+
+export function parseOrdemPlanejamento(valor) {
+  if (valor == null) return { ok: true, ordem: null, raw: '' };
+  const s = String(valor).trim();
+  if (!s) return { ok: true, ordem: null, raw: '' };
+  const normalized = s.replace(',', '.');
+  if (!/^\d+(\.0+)?$/.test(normalized)) {
+    return { ok: false, ordem: null, raw: s };
+  }
+  const n = Number(normalized);
+  if (!Number.isInteger(n) || n < 1 || n > 100000) {
+    return { ok: false, ordem: null, raw: s };
+  }
+  return { ok: true, ordem: n, raw: s };
+}
+
+export function parseVisitadoPlanilha(valor) {
+  if (valor == null) return { ok: true, visitado: false, informado: false, raw: '' };
+  const bruto = String(valor).trim();
+  if (!bruto) return { ok: true, visitado: false, informado: false, raw: '' };
+  const txt = normalizarTextoChave(bruto);
+  if (
+    txt === 'sim' ||
+    txt === 's' ||
+    txt === 'true' ||
+    txt === '1' ||
+    txt === 'realizada' ||
+    txt === 'realizado' ||
+    txt === 'visitado' ||
+    txt === 'visitada' ||
+    txt === 'concluida' ||
+    txt === 'concluido' ||
+    txt === 'atendido' ||
+    txt === 'atendida' ||
+    txt === 'ok'
+  ) {
+    return { ok: true, visitado: true, informado: true, raw: bruto };
+  }
+  if (
+    txt === 'nao' ||
+    txt === 'n' ||
+    txt === 'false' ||
+    txt === '0' ||
+    txt === 'pendente' ||
+    txt === 'nao realizada' ||
+    txt === 'nao_realizada' ||
+    txt === 'nao visitado' ||
+    txt === 'nao_visitado'
+  ) {
+    return { ok: true, visitado: false, informado: true, raw: bruto };
+  }
+  return { ok: false, visitado: false, informado: true, raw: bruto };
+}
+
+export function calcularTempoTranscorrido(ultimaVisitaEm, agora = Date.now()) {
+  const iso = formatarDataIsoDia(ultimaVisitaEm);
+  if (!iso) {
+    return {
+      ultimaVisitaIso: null,
+      diasSemVisita: null,
+      historicoAusente: true,
+      rotuloTempo: 'Histórico ausente',
+    };
+  }
+  const hoje = formatarDataIsoDia(new Date(agora)) || '2026-01-01';
+  const diff = diasEntreDatas(iso, hoje);
+  if (diff == null) {
+    return {
+      ultimaVisitaIso: iso,
+      diasSemVisita: null,
+      historicoAusente: true,
+      rotuloTempo: 'Histórico ausente',
+    };
+  }
+  if (diff < 0) {
+    return {
+      ultimaVisitaIso: iso,
+      diasSemVisita: 0,
+      historicoAusente: false,
+      dataFutura: true,
+      rotuloTempo: `Data futura (${formatarDataPtBr(iso)})`,
+    };
+  }
+  const dias = Math.max(0, diff);
+  const rotuloTempo =
+    dias === 0 ? 'Hoje' : dias === 1 ? 'há 1 dia' : `há ${dias} dias`;
+  return {
+    ultimaVisitaIso: iso,
+    diasSemVisita: dias,
+    historicoAusente: false,
+    dataFutura: false,
+    rotuloTempo,
   };
 }
 
@@ -310,17 +442,21 @@ export function normalizarStatusVisita(valor, { planejada = true } = {}) {
 
 export function criarPlanoVisitasVazio(periodoConfig = {}, agoraMs = Date.now()) {
   const agoraIso = new Date(agoraMs).toISOString();
+  const capacidadeVisitas = normalizarCapacidadeVisitas(periodoConfig?.capacidadeVisitas);
   return {
     id: `plan_${agoraMs.toString(36)}`,
+    cicloId: periodoConfig?.cicloId || `ciclo_${agoraMs.toString(36)}`,
     titulo: 'Planejamento Inteligente de Visitas',
     atualizadoEm: agoraIso,
     periodo: criarPeriodoPlanejamento(periodoConfig, agoraMs),
+    capacidadeVisitas,
+    recusadosIds: [],
     pacientes: [],
     visitas: [],
     metadataClinica: {
       criteriosClinicosAtivos: false,
       mensagem:
-        'Ordenação atual usa apenas cronograma importado, distância geográfica, pendências e tempo desde a última visita. Regras clínicas futuras podem ser conectadas sem alterar a base.',
+        'Recomendações apoiam a decisão do ACS usando prioridade/condições informadas, tempo sem visita e proximidade geográfica, sem gerar diagnósticos automáticos.',
     },
   };
 }

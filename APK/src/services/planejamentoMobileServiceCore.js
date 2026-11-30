@@ -4,14 +4,55 @@ import {
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
 } from '../planejamento/modeloVisitas.js';
-import { gerarModeloPlanilhaVisitasXlsx } from '../planejamento/xlsxCodec.js';
-import { importarPlanilhaVisitas } from '../planejamento/importadorExcel.js';
 import {
+  exportarPlanilhaVisitasXlsx,
+  gerarModeloPlanilhaVisitasXlsx,
+} from '../planejamento/xlsxCodec.js';
+import {
+  confirmarImportacaoPlanilha,
+  importarPlanilhaVisitas,
+  prepararImportacaoPlanilha,
+} from '../planejamento/importadorExcel.js';
+import {
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
+  definirCapacidadePlanejamento,
+  obterVisitasPlanejadasOrdenadas,
+  pesquisarPacientesPlanejamento,
   planejarVisitasPeriodo,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  substituirPacienteNoPlanejamento,
   sugerirVisitasProximasAoTrajeto,
 } from '../planejamento/planejamentoVisitas.js';
 import { bytesParaBase64 } from '../utils/zip.js';
 import { descreverPastaSaf } from './mobileGpxExportCore.js';
+
+export {
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
+  confirmarImportacaoPlanilha,
+  definirCapacidadePlanejamento,
+  exportarPlanilhaVisitasXlsx,
+  obterVisitasPlanejadasOrdenadas,
+  pesquisarPacientesPlanejamento,
+  planejarVisitasPeriodo,
+  prepararImportacaoPlanilha,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  substituirPacienteNoPlanejamento,
+  sugerirVisitasProximasAoTrajeto,
+  PERIODOS_PLANEJAMENTO,
+  STATUS_VISITA,
+  normalizarPeriodoPlanejamento,
+  normalizarStatusVisita,
+};
 
 export const CHAVE_ASYNC_PLANEJAMENTO = '@siga_rotas_planejamento_visitas_v1';
 
@@ -41,11 +82,9 @@ export function base64ParaBytes(base64) {
   return out;
 }
 
-export async function exportarModeloPlanilhaMobileCore(opcoes = {}) {
+async function gravarXlsxViaSaf({ bytes, nomeArquivo, mensagemSucesso, mensagemCancelado, opcoes = {} }) {
   const fs = opcoes.fileSystem;
   const saf = fs?.StorageAccessFramework;
-  const nomeArquivo = 'modelo-visitas-siga.xlsx';
-  const bytes = gerarModeloPlanilhaVisitasXlsx();
 
   if (!saf?.requestDirectoryPermissionsAsync || !saf?.createFileAsync || !fs?.writeAsStringAsync) {
     return {
@@ -70,7 +109,7 @@ export async function exportarModeloPlanilhaMobileCore(opcoes = {}) {
       ok: false,
       cancelado: true,
       motivo: 'CANCELADO',
-      mensagem: 'Download do modelo cancelado.',
+      mensagem: mensagemCancelado || 'Exportação cancelada.',
     };
   }
 
@@ -90,15 +129,52 @@ export async function exportarModeloPlanilhaMobileCore(opcoes = {}) {
       arquivo: nomeArquivo,
       pasta,
       fileUri,
-      mensagem: `Modelo ${nomeArquivo} salvo em "${pasta}".`,
+      mensagem: mensagemSucesso ? mensagemSucesso(nomeArquivo, pasta) : `${nomeArquivo} salvo em "${pasta}".`,
     };
   } catch (err) {
     return {
       ok: false,
       motivo: 'ERRO_GRAVACAO',
-      mensagem: `Não foi possível salvar a planilha modelo: ${err?.message || err}`,
+      mensagem: `Não foi possível salvar a planilha: ${err?.message || err}`,
     };
   }
+}
+
+export async function exportarModeloPlanilhaMobileCore(opcoes = {}) {
+  const bytes = gerarModeloPlanilhaVisitasXlsx();
+  return gravarXlsxViaSaf({
+    bytes,
+    nomeArquivo: 'modelo-visitas-siga.xlsx',
+    mensagemCancelado: 'Download do modelo cancelado.',
+    mensagemSucesso: (nome, pasta) => `Modelo ${nome} salvo em "${pasta}".`,
+    opcoes,
+  });
+}
+
+export async function exportarPlanilhaVisitasMobileCore({
+  plano,
+  apenasNaoVisitados = false,
+  agora = Date.now(),
+  ...opcoes
+} = {}) {
+  if (!plano || !Array.isArray(plano.pacientes) || !plano.pacientes.length) {
+    return {
+      ok: false,
+      motivo: 'SEM_DADOS',
+      mensagem: 'Importe ou registre pacientes no planejamento antes de exportar.',
+    };
+  }
+  const bytes = exportarPlanilhaVisitasXlsx(plano, { apenasNaoVisitados, agora });
+  const nomeArquivo = apenasNaoVisitados
+    ? 'visitas-nao-visitados-siga.xlsx'
+    : 'visitas-completo-siga.xlsx';
+  return gravarXlsxViaSaf({
+    bytes,
+    nomeArquivo,
+    mensagemCancelado: 'Exportação da planilha cancelada.',
+    mensagemSucesso: (nome, pasta) => `Planilha ${nome} salva em "${pasta}".`,
+    opcoes,
+  });
 }
 
 export async function selecionarELerPlanilhaMobileCore(opcoes = {}) {
@@ -154,10 +230,15 @@ export async function selecionarELerPlanilhaMobileCore(opcoes = {}) {
     const encoding = fs.EncodingType?.Base64 ?? 'base64';
     const b64 = await fs.readAsStringAsync(asset.uri, { encoding });
     const bytes = base64ParaBytes(b64);
-    const preview = importarPlanilhaVisitas(bytes, { origemArquivo: nomeArquivo });
+    const preview = importarPlanilhaVisitas(bytes, {
+      origemArquivo: nomeArquivo,
+      pacientesExistentes: opcoes.pacientesExistentes || [],
+      visitasExistentes: opcoes.visitasExistentes || [],
+    });
     return {
       ok: true,
       arquivo: nomeArquivo,
+      bytes,
       preview,
     };
   } catch (err) {
@@ -173,11 +254,15 @@ export async function carregarEstadoPlanejamentoMobile({ sqlite, asyncStorage } 
   try {
     if (sqlite?.getPlanoVisitas) {
       const registro = await sqlite.getPlanoVisitas();
-      if (registro && Array.isArray(registro.pacientes)) {
+      const planoLido = registro?.plano || registro;
+      const pacientesLidos = registro?.pacientes || planoLido?.pacientes;
+      if (planoLido && Array.isArray(pacientesLidos)) {
         return {
-          pacientes: registro.pacientes,
-          plano: registro.plano || null,
-          periodo: normalizarPeriodoPlanejamento(registro.plano?.periodo || 'semanal'),
+          pacientes: pacientesLidos,
+          plano: planoLido,
+          periodo: normalizarPeriodoPlanejamento(
+            registro?.periodo || planoLido?.periodoTipo || planoLido?.periodo?.tipo || planoLido?.periodo || 'livre',
+          ),
         };
       }
     }
@@ -189,11 +274,15 @@ export async function carregarEstadoPlanejamentoMobile({ sqlite, asyncStorage } 
       const bruto = await asyncStorage.getItem(CHAVE_ASYNC_PLANEJAMENTO);
       if (bruto) {
         const parsed = JSON.parse(bruto);
-        if (parsed && Array.isArray(parsed.pacientes)) {
+        const planoLido = parsed?.plano || parsed;
+        const pacientesLidos = parsed?.pacientes || planoLido?.pacientes;
+        if (parsed && Array.isArray(pacientesLidos)) {
           return {
-            pacientes: parsed.pacientes,
-            plano: parsed.plano || null,
-            periodo: normalizarPeriodoPlanejamento(parsed.periodo || parsed.plano?.periodo || 'semanal'),
+            pacientes: pacientesLidos,
+            plano: planoLido || null,
+            periodo: normalizarPeriodoPlanejamento(
+              parsed.periodo || planoLido?.periodoTipo || planoLido?.periodo?.tipo || planoLido?.periodo || 'livre',
+            ),
           };
         }
       }
@@ -204,31 +293,35 @@ export async function carregarEstadoPlanejamentoMobile({ sqlite, asyncStorage } 
   return {
     pacientes: [],
     plano: null,
-    periodo: PERIODOS_PLANEJAMENTO.SEMANAL,
+    periodo: PERIODOS_PLANEJAMENTO.LIVRE,
   };
 }
 
 export async function salvarEstadoPlanejamentoMobile({
   pacientes = [],
   plano = null,
-  periodo = PERIODOS_PLANEJAMENTO.SEMANAL,
+  periodo = PERIODOS_PLANEJAMENTO.LIVRE,
   sqlite,
   asyncStorage,
 } = {}) {
-  const payload = {
-    pacientes: Array.isArray(pacientes) ? pacientes : [],
-    plano: plano || null,
-    periodo: normalizarPeriodoPlanejamento(periodo),
+  const periodoNorm = normalizarPeriodoPlanejamento(periodo);
+  const planoNormalizado = {
+    ...(plano || {}),
+    pacientes: Array.isArray(pacientes) ? pacientes : (Array.isArray(plano?.pacientes) ? plano.pacientes : []),
+    visitas: Array.isArray(plano?.visitas) ? plano.visitas : [],
+    periodoTipo: periodoNorm,
     atualizadoEm: new Date().toISOString(),
+  };
+  const payload = {
+    pacientes: planoNormalizado.pacientes,
+    plano: planoNormalizado,
+    periodo: periodoNorm,
+    atualizadoEm: planoNormalizado.atualizadoEm,
   };
   let persistidoSqlite = false;
   if (sqlite?.savePlanoVisitas) {
     try {
-      await sqlite.savePlanoVisitas({
-        plano: payload.plano,
-        pacientes: payload.pacientes,
-        visitas: Array.isArray(payload.plano?.visitas) ? payload.plano.visitas : [],
-      });
+      await sqlite.savePlanoVisitas(planoNormalizado);
       persistidoSqlite = true;
     } catch {
       persistidoSqlite = false;
@@ -261,12 +354,3 @@ export async function limparEstadoPlanejamentoMobile({ sqlite, asyncStorage } = 
   }
   return { ok: true };
 }
-
-export {
-  planejarVisitasPeriodo,
-  sugerirVisitasProximasAoTrajeto,
-  normalizarPeriodoPlanejamento,
-  normalizarStatusVisita,
-  PERIODOS_PLANEJAMENTO,
-  STATUS_VISITA,
-};

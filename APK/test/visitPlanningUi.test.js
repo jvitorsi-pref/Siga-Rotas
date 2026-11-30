@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { COLORS } from '../src/theme/colors.js';
 import * as modeloVisitas from '../src/planejamento/modeloVisitas.js';
+import * as planejamentoVisitas from '../src/planejamento/planejamentoVisitas.js';
 import { parseXlsxBuffer } from '../src/planejamento/xlsxCodec.js';
 import { strToU8, zipSync } from '../../planejamento/vendor/fflate.mjs';
 import { bytesParaBase64 } from '../src/utils/zip.js';
@@ -11,6 +12,7 @@ import {
   base64ParaBytes,
   carregarEstadoPlanejamentoMobile,
   exportarModeloPlanilhaMobileCore,
+  exportarPlanilhaVisitasMobileCore,
   limparEstadoPlanejamentoMobile,
   salvarEstadoPlanejamentoMobile,
   selecionarELerPlanilhaMobileCore,
@@ -157,8 +159,8 @@ test('planejamentoMobileServiceCore persiste e limpa no SQLite com fallback em A
   assert.equal(apos.pacientes.length, 0);
 });
 
-test('VisitPlanningSection e ImportScheduleModal renderizam período, sugestões oportunísticas e pré-visualização', () => {
-  const native = Object.fromEntries(['View', 'Text', 'TouchableOpacity', 'Modal', 'ScrollView'].map((n) => [n, n]));
+test('VisitPlanningSection e ImportScheduleModal renderizam capacidade, ordem manual, recomendações, exportação e pré-visualização', async () => {
+  const native = Object.fromEntries(['View', 'Text', 'TextInput', 'TouchableOpacity', 'Modal', 'ScrollView'].map((n) => [n, n]));
   native.StyleSheet = { create: (s) => s };
 
   const fr = makeFakeReact();
@@ -167,22 +169,50 @@ test('VisitPlanningSection e ImportScheduleModal renderizam período, sugestões
     'react-native': native,
     '../theme/colors': { COLORS },
     '../planejamento/modeloVisitas.js': modeloVisitas,
+    '../planejamento/planejamentoVisitas.js': planejamentoVisitas,
   });
 
   const props = {
-    pacientes: [{ id: 'p1', nome: 'Maria', latitude: -23.66, longitude: -46.53 }],
-    periodo: 'semanal',
+    pacientes: [
+      { id: 'p1', idPaciente: 'PAC-1', nome: 'Maria', latitude: -23.66, longitude: -46.53, prioridadeCronograma: 'alta', condicao: 'Acamado', ordemPlanejamento: 1, visitado: false },
+      { id: 'p2', idPaciente: 'PAC-2', nome: 'José', latitude: -23.661, longitude: -46.531, prioridadeCronograma: 'media', condicao: 'Gestante', ordemPlanejamento: null, visitado: false },
+    ],
+    periodo: 'livre',
+    capacidadeVisitas: 5,
     plano: {
+      capacidadeVisitas: 5,
+      pacientes: [
+        { id: 'p1', idPaciente: 'PAC-1', nome: 'Maria', latitude: -23.66, longitude: -46.53, prioridadeCronograma: 'alta', condicao: 'Acamado', ordemPlanejamento: 1, visitado: false },
+        { id: 'p2', idPaciente: 'PAC-2', nome: 'José', latitude: -23.661, longitude: -46.531, prioridadeCronograma: 'media', condicao: 'Gestante', ordemPlanejamento: null, visitado: false },
+      ],
       visitas: [
         {
           id: 'v1',
           pacienteId: 'p1',
+          idPaciente: 'PAC-1',
           nome: 'Maria',
           latitude: -23.66,
           longitude: -46.53,
+          prioridadeCronograma: 'alta',
+          condicao: 'Acamado',
+          ordemPlanejamento: 1,
+          planejada: true,
+          visitado: false,
           status: 'planejada',
-          pontuacaoPrioridade: 88,
-          motivosPrioridade: ['Prioridade alta'],
+        },
+        {
+          id: 'v2',
+          pacienteId: 'p2',
+          idPaciente: 'PAC-2',
+          nome: 'José',
+          latitude: -23.661,
+          longitude: -46.531,
+          prioridadeCronograma: 'media',
+          condicao: 'Gestante',
+          ordemPlanejamento: null,
+          planejada: false,
+          visitado: false,
+          status: 'planejada',
         },
       ],
     },
@@ -198,6 +228,8 @@ test('VisitPlanningSection e ImportScheduleModal renderizam período, sugestões
         pontuacaoPrioridade: 70,
       },
     ],
+    onExportFull: () => {},
+    onExportPending: () => {},
     onAddVisitToRoute: () => {},
   };
 
@@ -207,14 +239,35 @@ test('VisitPlanningSection e ImportScheduleModal renderizam período, sugestões
   fr.reset();
   tree = VisitPlanningSection(props);
   const txt = collectText(tree);
+  assert.match(txt, /Livre/);
   assert.match(txt, /Diário/);
   assert.match(txt, /Semanal/);
   assert.match(txt, /Mensal/);
+  assert.match(txt, /Capacidade/);
   assert.match(txt, /Importar planilha/);
+  assert.match(txt, /Exportar completa/);
+  assert.match(txt, /Exportar não visitados/);
+  assert.match(txt, /#1 · Maria/);
+  assert.match(txt, /Recomendações de apoio/);
   assert.match(txt, /Sugestão oportunística/);
   assert.match(txt, /José/);
   assert.match(txt, /✓ Realizada/);
-  assert.match(txt, /priorização clínica configurável|critérios clínicos oficiais/i);
+  assert.match(txt, /sem diagnósticos automáticos/i);
+
+  // Testa exportação mobile completa e apenas não visitados
+  const escritos = {};
+  const fsExp = {
+    EncodingType: { Base64: 'base64' },
+    StorageAccessFramework: {
+      requestDirectoryPermissionsAsync: async () => ({ granted: true, directoryUri: 'content://tree/primary:Download' }),
+      createFileAsync: async (_dir, nome) => `content://file/${nome}`,
+    },
+    writeAsStringAsync: async (uri, data) => { escritos[uri] = data; },
+  };
+  const expAll = await exportarPlanilhaVisitasMobileCore({ plano: props.plano, apenasNaoVisitados: false, fileSystem: fsExp });
+  assert.equal(expAll.ok, true);
+  assert.equal(expAll.arquivo, 'visitas-completo-siga.xlsx');
+  assert.equal(parseXlsxBuffer(base64ParaBytes(escritos['content://file/visitas-completo-siga.xlsx'])).sheets[0].rows.length, 2);
 
   const frModal = makeFakeReact();
   const { ImportScheduleModal } = loadComponent('../src/components/ImportScheduleModal.js', {
@@ -227,7 +280,7 @@ test('VisitPlanningSection e ImportScheduleModal renderizam período, sugestões
     visible: true,
     arquivo: 'area04.xlsx',
     preview: {
-      registros: [{ id: 'p1', nome: 'Maria', latitude: -23.66, longitude: -46.53, prioridadeLabel: 'Alta', enderecoDigital: '3H28+8R', frequenciaAlvo: 'No cronograma' }],
+      registros: [{ id: 'p1', nome: 'Maria', latitude: -23.66, longitude: -46.53, prioridadeLabel: 'Alta', enderecoDigital: '3H28+8R', frequenciaAlvo: 'Planejada (#1)', ordemPlanejamento: 1 }],
       duplicadosIgnorados: [{ linha: 3 }],
       erros: [],
       avisos: [],

@@ -22,10 +22,13 @@ import { routeOnGraph } from '../core/router.js';
 import {
   PRIORIDADE_CRONOGRAMA,
   STATUS_VISITA,
+  calcularTempoTranscorrido,
   criarPeriodoPlanejamento,
   criarPlanoVisitasVazio,
   diasEntreDatas,
   formatarDataIsoDia,
+  formatarDataPtBr,
+  normalizarCapacidadeVisitas,
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
   normalizarTextoChave,
@@ -36,6 +39,35 @@ const PESO_PRIORIDADE_CRONOGRAMA = Object.freeze({
   [PRIORIDADE_CRONOGRAMA.MEDIA]: 15,
   [PRIORIDADE_CRONOGRAMA.BAIXA]: 5,
 });
+
+const TERMOS_CONDICAO_ATENCAO = [
+  'urgente',
+  'acamad',
+  'gestante',
+  'puerper',
+  'recem',
+  'curativo',
+  'alta hospitalar',
+  'critico',
+  'alerta',
+  'priorit',
+  'ferida',
+  'oxigenio',
+  'insulina',
+  'risco',
+];
+
+function contemTermoAtencaoCondicao(condicao) {
+  const norm = normalizarTextoChave(condicao);
+  if (!norm) return false;
+  return TERMOS_CONDICAO_ATENCAO.some((termo) => norm.includes(termo));
+}
+
+function rotuloPrioridade(prioridade) {
+  if (prioridade === PRIORIDADE_CRONOGRAMA.ALTA) return 'Alta';
+  if (prioridade === PRIORIDADE_CRONOGRAMA.BAIXA) return 'Baixa';
+  return 'Média';
+}
 
 function hojeIsoDe(agora = Date.now()) {
   return formatarDataIsoDia(new Date(agora)) || '2026-01-01';
@@ -199,11 +231,11 @@ export function organizarCronogramaVisitas(
       criteriosClinicosAtivos: aval.criteriosClinicosAtivos,
     };
 
-    if (v.status === STATUS_VISITA.REALIZADA) {
+    if (v.visitado === true || v.status === STATUS_VISITA.REALIZADA) {
       realizadas.push(enriquecida);
-    } else if (v.status === STATUS_VISITA.NAO_REALIZADA) {
+    } else if (v.status === STATUS_VISITA.NAO_REALIZADA && v.ordemPlanejamento == null && !v.planejada) {
       naoRealizadas.push(enriquecida);
-    } else if (!v.planejada) {
+    } else if (v.ordemPlanejamento == null && !v.planejada) {
       baseTerritorial.push(enriquecida);
     } else if (visitaDentroDoPeriodo(v, periodoEfetivo)) {
       planejadasNoPeriodo.push(enriquecida);
@@ -211,6 +243,21 @@ export function organizarCronogramaVisitas(
       planejadasForaPeriodo.push(enriquecida);
     }
   }
+
+  const ordenarPlanejadasManualPrimeiro = (a, b) => {
+    const aOrd = Number.isInteger(Number(a.ordemPlanejamento)) ? Number(a.ordemPlanejamento) : null;
+    const bOrd = Number.isInteger(Number(b.ordemPlanejamento)) ? Number(b.ordemPlanejamento) : null;
+    if (aOrd != null && bOrd != null && aOrd !== bOrd) return aOrd - bOrd;
+    if (aOrd != null && bOrd == null) return -1;
+    if (aOrd == null && bOrd != null) return 1;
+    if (b.pontuacaoPlanejamento !== a.pontuacaoPlanejamento) {
+      return b.pontuacaoPlanejamento - a.pontuacaoPlanejamento;
+    }
+    const da = a.distanciaReferenciaMetros ?? Number.MAX_SAFE_INTEGER;
+    const db = b.distanciaReferenciaMetros ?? Number.MAX_SAFE_INTEGER;
+    if (da !== db) return da - db;
+    return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+  };
 
   const ordenarPorPrioridadeEDistancia = (a, b) => {
     if (b.pontuacaoPlanejamento !== a.pontuacaoPlanejamento) {
@@ -222,7 +269,8 @@ export function organizarCronogramaVisitas(
     return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
   };
 
-  planejadasNoPeriodo.sort(ordenarPorPrioridadeEDistancia);
+  planejadasNoPeriodo.sort(ordenarPlanejadasManualPrimeiro);
+  planejadasForaPeriodo.sort(ordenarPlanejadasManualPrimeiro);
   naoRealizadas.sort(ordenarPorPrioridadeEDistancia);
   baseTerritorial.sort(ordenarPorPrioridadeEDistancia);
 
@@ -315,7 +363,7 @@ export function sugerirVisitasOportunisticas(
 
   const preCandidatos = [];
   for (const v of visitas) {
-    if (v.status === STATUS_VISITA.REALIZADA) continue;
+    if (v.visitado === true || v.status === STATUS_VISITA.REALIZADA) continue;
     if (visitaNaoRealizada && v.id === visitaNaoRealizada.id) continue;
     if (jaEstaNaRota(v, pontosRota)) continue;
     if (!incluirForaDoPeriodo && v.planejada && !visitaDentroDoPeriodo(v, periodo)) continue;
@@ -420,22 +468,42 @@ export function atualizarStatusVisita(
   plano,
   visitaId,
   novoStatus,
-  { observacao = null, agora = Date.now() } = {},
+  { observacao = null, dataEfetiva = null, agora = Date.now() } = {},
 ) {
   if (!plano || !Array.isArray(plano.visitas)) return plano;
   const agoraIso = new Date(agora).toISOString();
-  const diaHoje = hojeIsoDe(agora);
+  const diaHoje = formatarDataIsoDia(dataEfetiva) || hojeIsoDe(agora);
+  const realizada = novoStatus === STATUS_VISITA.REALIZADA;
   let pacienteAtualizadoId = null;
+  let novaUltimaVisitaPaciente = undefined;
 
   const visitas = plano.visitas.map((v) => {
-    if (v.id !== visitaId) return v;
+    if (v.id !== visitaId && v.pacienteId !== visitaId && v.idPaciente !== visitaId) {
+      return v;
+    }
     pacienteAtualizadoId = v.pacienteId;
+    const eraRealizada = v.visitado === true || v.status === STATUS_VISITA.REALIZADA;
+    let ultimaVisitaFinal = v.ultimaVisitaEm ?? null;
+    let ultimaVisitaAnterior = v.ultimaVisitaEmAnterior;
+
+    if (realizada) {
+      if (!eraRealizada) {
+        ultimaVisitaAnterior = v.ultimaVisitaEm ?? null;
+      }
+      ultimaVisitaFinal = diaHoje;
+    } else if (eraRealizada && v.ultimaVisitaEmAnterior !== undefined) {
+      ultimaVisitaFinal = v.ultimaVisitaEmAnterior;
+      ultimaVisitaAnterior = undefined;
+    }
+
+    novaUltimaVisitaPaciente = ultimaVisitaFinal;
     return {
       ...v,
       status: novoStatus,
-      ultimaVisitaEm:
-        novoStatus === STATUS_VISITA.REALIZADA ? diaHoje : v.ultimaVisitaEm,
-      concluidaEm: novoStatus === STATUS_VISITA.REALIZADA ? agoraIso : v.concluidaEm,
+      visitado: realizada,
+      ultimaVisitaEm: ultimaVisitaFinal,
+      ultimaVisitaEmAnterior: ultimaVisitaAnterior,
+      concluidaEm: realizada ? agoraIso : null,
       observacoes: observacao != null ? String(observacao).trim() : v.observacoes,
       atualizadoEm: agoraIso,
     };
@@ -443,10 +511,11 @@ export function atualizarStatusVisita(
 
   const pacientes = (plano.pacientes || []).map((p) => {
     if (!pacienteAtualizadoId || p.id !== pacienteAtualizadoId) return p;
-    if (novoStatus !== STATUS_VISITA.REALIZADA) return p;
     return {
       ...p,
-      ultimaVisitaEm: diaHoje,
+      visitado: realizada,
+      ultimaVisitaEm:
+        novaUltimaVisitaPaciente !== undefined ? novaUltimaVisitaPaciente : p.ultimaVisitaEm,
       atualizadoEm: agoraIso,
     };
   });
@@ -456,6 +525,504 @@ export function atualizarStatusVisita(
     atualizadoEm: agoraIso,
     pacientes,
     visitas,
+  };
+}
+
+export function obterVisitasPlanejadasOrdenadas(plano, { incluirVisitadas = false } = {}) {
+  const visitas = Array.isArray(plano?.visitas) ? plano.visitas : [];
+  return visitas
+    .filter((v) => {
+      const noPlano = v.ordemPlanejamento != null || v.planejada === true;
+      if (!noPlano) return false;
+      if (!incluirVisitadas && (v.visitado === true || v.status === STATUS_VISITA.REALIZADA)) {
+        return false;
+      }
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const aOrd = Number.isInteger(Number(a.ordemPlanejamento))
+        ? Number(a.ordemPlanejamento)
+        : Number.MAX_SAFE_INTEGER;
+      const bOrd = Number.isInteger(Number(b.ordemPlanejamento))
+        ? Number(b.ordemPlanejamento)
+        : Number.MAX_SAFE_INTEGER;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+    });
+}
+
+function sincronizarPacientesComVisitas(pacientes = [], visitas = [], agoraIso) {
+  const porPacId = new Map();
+  for (const v of visitas) {
+    if (v?.pacienteId) porPacId.set(v.pacienteId, v);
+  }
+  return (pacientes || []).map((p) => {
+    const v = porPacId.get(p.id);
+    if (!v) return p;
+    return {
+      ...p,
+      ordemPlanejamento: v.ordemPlanejamento ?? null,
+      visitado: Boolean(v.visitado === true || v.status === STATUS_VISITA.REALIZADA),
+      ultimaVisitaEm: v.ultimaVisitaEm ?? p.ultimaVisitaEm ?? null,
+      atualizadoEm: agoraIso,
+    };
+  });
+}
+
+export function definirCapacidadePlanejamento(plano, capacidade, agora = Date.now()) {
+  if (!plano) return plano;
+  return {
+    ...plano,
+    capacidadeVisitas: normalizarCapacidadeVisitas(capacidade),
+    atualizadoEm: new Date(agora).toISOString(),
+  };
+}
+
+export function adicionarPacienteAoPlanejamento(
+  plano,
+  identificador,
+  { ordem = null, agora = Date.now() } = {},
+) {
+  if (!plano || !Array.isArray(plano.visitas)) return plano;
+  const agoraIso = new Date(agora).toISOString();
+  const alvo = plano.visitas.find(
+    (v) => v.id === identificador || v.pacienteId === identificador || v.idPaciente === identificador,
+  );
+  if (!alvo) return plano;
+
+  const ordensAtuais = plano.visitas
+    .filter((v) => v.ordemPlanejamento != null && v.id !== alvo.id && !v.visitado)
+    .map((v) => Number(v.ordemPlanejamento))
+    .filter((n) => Number.isInteger(n) && n >= 1);
+  const proxOrdem =
+    Number.isInteger(Number(ordem)) && Number(ordem) >= 1
+      ? Math.trunc(Number(ordem))
+      : (ordensAtuais.length ? Math.max(...ordensAtuais) : 0) + 1;
+
+  const visitas = plano.visitas.map((v) => {
+    if (v.id !== alvo.id) return v;
+    return {
+      ...v,
+      ordemPlanejamento: proxOrdem,
+      planejada: true,
+      atualizadoEm: agoraIso,
+    };
+  });
+
+  const recusadosIds = (plano.recusadosIds || []).filter(
+    (id) => id !== alvo.id && id !== alvo.pacienteId && id !== alvo.idPaciente,
+  );
+
+  return {
+    ...plano,
+    recusadosIds,
+    atualizadoEm: agoraIso,
+    visitas,
+    pacientes: sincronizarPacientesComVisitas(plano.pacientes, visitas, agoraIso),
+  };
+}
+
+export function removerPacienteDoPlanejamento(plano, identificador, { agora = Date.now() } = {}) {
+  if (!plano || !Array.isArray(plano.visitas)) return plano;
+  const agoraIso = new Date(agora).toISOString();
+  const visitas = plano.visitas.map((v) => {
+    if (v.id !== identificador && v.pacienteId !== identificador && v.idPaciente !== identificador) {
+      return v;
+    }
+    return {
+      ...v,
+      ordemPlanejamento: null,
+      planejada: false,
+      atualizadoEm: agoraIso,
+    };
+  });
+  return {
+    ...plano,
+    atualizadoEm: agoraIso,
+    visitas,
+    pacientes: sincronizarPacientesComVisitas(plano.pacientes, visitas, agoraIso),
+  };
+}
+
+export function reordenarPacienteNoPlanejamento(
+  plano,
+  identificador,
+  direcaoOuOrdem,
+  { agora = Date.now() } = {},
+) {
+  if (!plano || !Array.isArray(plano.visitas)) return plano;
+  const planejadas = obterVisitasPlanejadasOrdenadas(plano, { incluirVisitadas: false });
+  const idx = planejadas.findIndex(
+    (v) => v.id === identificador || v.pacienteId === identificador || v.idPaciente === identificador,
+  );
+  if (idx < 0) return plano;
+
+  let destino = idx;
+  if (direcaoOuOrdem === 'up' || direcaoOuOrdem === -1) {
+    destino = Math.max(0, idx - 1);
+  } else if (direcaoOuOrdem === 'down' || direcaoOuOrdem === 1) {
+    destino = Math.min(planejadas.length - 1, idx + 1);
+  } else if (Number.isInteger(Number(direcaoOuOrdem))) {
+    destino = Math.min(planejadas.length - 1, Math.max(0, Number(direcaoOuOrdem) - 1));
+  }
+  if (destino === idx) return plano;
+
+  const reordenadas = planejadas.slice();
+  const [movida] = reordenadas.splice(idx, 1);
+  reordenadas.splice(destino, 0, movida);
+
+  const novaOrdemPorId = new Map();
+  reordenadas.forEach((v, i) => {
+    novaOrdemPorId.set(v.id, i + 1);
+  });
+
+  const agoraIso = new Date(agora).toISOString();
+  const visitas = plano.visitas.map((v) => {
+    if (!novaOrdemPorId.has(v.id)) return v;
+    return {
+      ...v,
+      ordemPlanejamento: novaOrdemPorId.get(v.id),
+      planejada: true,
+      atualizadoEm: agoraIso,
+    };
+  });
+
+  return {
+    ...plano,
+    atualizadoEm: agoraIso,
+    visitas,
+    pacientes: sincronizarPacientesComVisitas(plano.pacientes, visitas, agoraIso),
+  };
+}
+
+export function substituirPacienteNoPlanejamento(
+  plano,
+  saindoId,
+  entrandoId,
+  { agora = Date.now() } = {},
+) {
+  if (!plano || !Array.isArray(plano.visitas)) return plano;
+  const saindo = plano.visitas.find(
+    (v) => v.id === saindoId || v.pacienteId === saindoId || v.idPaciente === saindoId,
+  );
+  const entrando = plano.visitas.find(
+    (v) => v.id === entrandoId || v.pacienteId === entrandoId || v.idPaciente === entrandoId,
+  );
+  if (!saindo || !entrando || saindo.id === entrando.id) return plano;
+
+  const agoraIso = new Date(agora).toISOString();
+  const ordemAlvo = saindo.ordemPlanejamento ?? null;
+
+  const visitas = plano.visitas.map((v) => {
+    if (v.id === saindo.id) {
+      return { ...v, ordemPlanejamento: null, planejada: false, atualizadoEm: agoraIso };
+    }
+    if (v.id === entrando.id) {
+      return {
+        ...v,
+        ordemPlanejamento: ordemAlvo != null ? ordemAlvo : 1,
+        planejada: true,
+        atualizadoEm: agoraIso,
+      };
+    }
+    return v;
+  });
+
+  const recusadosIds = (plano.recusadosIds || []).filter(
+    (id) => id !== entrando.id && id !== entrando.pacienteId && id !== entrando.idPaciente,
+  );
+
+  return {
+    ...plano,
+    recusadosIds,
+    atualizadoEm: agoraIso,
+    visitas,
+    pacientes: sincronizarPacientesComVisitas(plano.pacientes, visitas, agoraIso),
+  };
+}
+
+export function recusarRecomendacao(plano, identificador, { agora = Date.now() } = {}) {
+  if (!plano) return plano;
+  const alvo = (plano.visitas || []).find(
+    (v) => v.id === identificador || v.pacienteId === identificador || v.idPaciente === identificador,
+  );
+  const idRecusa = alvo?.pacienteId || alvo?.id || identificador;
+  const atual = new Set(plano.recusadosIds || []);
+  atual.add(idRecusa);
+  return {
+    ...plano,
+    recusadosIds: Array.from(atual),
+    atualizadoEm: new Date(agora).toISOString(),
+  };
+}
+
+export function restaurarRecomendacoesRecusadas(plano, { agora = Date.now() } = {}) {
+  if (!plano) return plano;
+  return {
+    ...plano,
+    recusadosIds: [],
+    atualizadoEm: new Date(agora).toISOString(),
+  };
+}
+
+export function pesquisarPacientesPlanejamento(
+  plano,
+  termo = '',
+  { filtro = 'todos', limite = 30, agora = Date.now() } = {},
+) {
+  const visitas = Array.isArray(plano?.visitas) ? plano.visitas : [];
+  const q = normalizarTextoChave(termo);
+  const out = [];
+
+  for (const v of visitas) {
+    const visitado = v.visitado === true || v.status === STATUS_VISITA.REALIZADA;
+    const planejado = v.ordemPlanejamento != null || v.planejada === true;
+    if (filtro === 'disponiveis' && (visitado || planejado)) continue;
+    if (filtro === 'planejados' && (visitado || !planejado)) continue;
+    if (filtro === 'visitados' && !visitado) continue;
+    if (filtro === 'nao_realizados' && v.status !== STATUS_VISITA.NAO_REALIZADA) continue;
+
+    if (q) {
+      const hay = normalizarTextoChave(
+        `${v.nome || ''} ${v.idPaciente || ''} ${v.enderecoDigital || ''} ${v.condicao || ''} ${v.microarea || ''} ${v.enderecoTexto || ''}`,
+      );
+      if (!hay.includes(q)) continue;
+    }
+
+    const tempo = calcularTempoTranscorrido(v.ultimaVisitaEm, agora);
+    out.push({
+      ...v,
+      visitado,
+      planejado,
+      prioridadeLabel: rotuloPrioridade(v.prioridadeCronograma),
+      ultimaVisitaPtBr: tempo.ultimaVisitaIso ? formatarDataPtBr(tempo.ultimaVisitaIso) : 'Ausente',
+      ...tempo,
+    });
+    if (out.length >= limite) break;
+  }
+
+  return out;
+}
+
+/**
+ * Recomenda pacientes não planejados e ainda não visitados combinando:
+ *  (A) Necessidade de atenção, prioridade e condição cadastrada (com precedência estrita sobre proximidade);
+ *  (B) Tempo desde a última visita (tratando ausência de forma explícita);
+ *  (C) Proximidade geográfica aos pacientes já planejados (agrupamento territorial).
+ */
+export function recomendarVisitasParaPlanejamento(
+  plano,
+  {
+    limite = 12,
+    pontoReferencia = null,
+    graph = null,
+    agora = Date.now(),
+  } = {},
+) {
+  const visitas = Array.isArray(plano?.visitas) ? plano.visitas : [];
+  if (!visitas.length) {
+    return {
+      recomendacoes: [],
+      capacidadeVisitas: plano?.capacidadeVisitas ?? null,
+      vagasRestantes: null,
+      totalElegiveis: 0,
+      ancorasPlanejadas: 0,
+    };
+  }
+
+  const recusados = new Set(plano?.recusadosIds || []);
+  const planejadasPendentes = obterVisitasPlanejadasOrdenadas(plano, { incluirVisitadas: false });
+  const planejadasTodas = obterVisitasPlanejadasOrdenadas(plano, { incluirVisitadas: true });
+  const ancorasFonte = planejadasPendentes.length ? planejadasPendentes : planejadasTodas;
+
+  const ancorasXY = [];
+  for (const anc of ancorasFonte) {
+    if (Number.isFinite(Number(anc.latitude)) && Number.isFinite(Number(anc.longitude))) {
+      ancorasXY.push({
+        anc,
+        xy: project(Number(anc.longitude), Number(anc.latitude)),
+      });
+    }
+  }
+  if (
+    !ancorasXY.length &&
+    pontoReferencia &&
+    Number.isFinite(Number(pontoReferencia.latitude)) &&
+    Number.isFinite(Number(pontoReferencia.longitude))
+  ) {
+    ancorasXY.push({
+      anc: {
+        id: 'ref',
+        nome: pontoReferencia.rotulo || 'Ponto de referência',
+        ordemPlanejamento: null,
+        latitude: Number(pontoReferencia.latitude),
+        longitude: Number(pontoReferencia.longitude),
+      },
+      xy: project(Number(pontoReferencia.longitude), Number(pontoReferencia.latitude)),
+    });
+  }
+
+  const candidatos = [];
+  for (const v of visitas) {
+    const visitado = v.visitado === true || v.status === STATUS_VISITA.REALIZADA;
+    if (visitado) continue;
+    if (v.ordemPlanejamento != null || v.planejada === true) continue;
+    if (recusados.has(v.id) || recusados.has(v.pacienteId) || (v.idPaciente && recusados.has(v.idPaciente))) {
+      continue;
+    }
+    if (!Number.isFinite(Number(v.latitude)) || !Number.isFinite(Number(v.longitude))) continue;
+
+    // (A) Necessidade de atenção, prioridade e condição registrada (sem inventar diagnósticos)
+    const prio = v.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA;
+    let pontosAtencao = prio === PRIORIDADE_CRONOGRAMA.ALTA ? 1000 : prio === PRIORIDADE_CRONOGRAMA.BAIXA ? 100 : 420;
+    const condicao = String(v.condicao || '').trim();
+    const condicaoAtencao = contemTermoAtencaoCondicao(condicao);
+    const motivos = [`Prioridade ${rotuloPrioridade(prio).toLowerCase()}`];
+
+    if (condicao) {
+      if (condicaoAtencao) {
+        pontosAtencao += 180;
+        motivos.push(`Condição informada com atenção: ${condicao}`);
+      } else {
+        pontosAtencao += 75;
+        motivos.push(`Condição registrada: ${condicao}`);
+      }
+    }
+    if (v.status === STATUS_VISITA.NAO_REALIZADA) {
+      pontosAtencao += 90;
+      motivos.push('Visita pendente / não realizada');
+    }
+
+    // (B) Tempo desde a última visita
+    const tempo = calcularTempoTranscorrido(v.ultimaVisitaEm, agora);
+    let pontosTempo = 0;
+    if (tempo.historicoAusente) {
+      pontosTempo = 35;
+      motivos.push('Histórico de última visita ausente');
+    } else {
+      pontosTempo = Math.min(220, Math.round((tempo.diasSemVisita ?? 0) * 1.2));
+      motivos.push(
+        tempo.diasSemVisita === 0
+          ? 'Última visita hoje'
+          : `Última visita ${tempo.rotuloTempo} (${formatarDataPtBr(tempo.ultimaVisitaIso)})`,
+      );
+    }
+
+    // (C) Proximidade geográfica aos planejados (limitado a <= 160 pts para nunca superar urgência)
+    let proximidadeCalculavel = false;
+    let distanciaPlanejadoMetros = null;
+    let pacientePlanejadoProximo = null;
+    let agrupamentoProximo = 0;
+    let pontosProximidade = 0;
+    let rotuloProximidade = 'Defina ao menos 1 visita planejada para calcular proximidade';
+
+    if (ancorasXY.length) {
+      const [vx, vy] = project(Number(v.longitude), Number(v.latitude));
+      let minDist = Infinity;
+      let maisProximo = null;
+      for (const itemAnc of ancorasXY) {
+        const d = dist(vx, vy, itemAnc.xy[0], itemAnc.xy[1]);
+        if (d <= 450) agrupamentoProximo++;
+        if (d < minDist) {
+          minDist = d;
+          maisProximo = itemAnc.anc;
+        }
+      }
+      if (Number.isFinite(minDist) && maisProximo) {
+        proximidadeCalculavel = true;
+        distanciaPlanejadoMetros = Math.round(minDist);
+        pacientePlanejadoProximo = {
+          id: maisProximo.id,
+          nome: maisProximo.nome,
+          ordemPlanejamento: maisProximo.ordemPlanejamento ?? null,
+          distanciaMetros: distanciaPlanejadoMetros,
+        };
+        const baseProx = Math.round(130 * Math.max(0, 1 - distanciaPlanejadoMetros / 1400));
+        const bonusGrupo = Math.min(30, agrupamentoProximo * 10);
+        pontosProximidade = Math.min(160, baseProx + bonusGrupo);
+        rotuloProximidade = maisProximo.ordemPlanejamento != null
+          ? `${distanciaPlanejadoMetros} m de #${maisProximo.ordemPlanejamento} (${maisProximo.nome})`
+          : `${distanciaPlanejadoMetros} m de ${maisProximo.nome}`;
+        if (agrupamentoProximo > 1) {
+          rotuloProximidade += ` · próximo a ${agrupamentoProximo} planejado(s)`;
+        }
+        motivos.push(`Proximidade: ${rotuloProximidade}`);
+      }
+    }
+
+    const pontuacao = pontosAtencao + pontosTempo + pontosProximidade;
+    candidatos.push({
+      id: v.id,
+      visitaId: v.id,
+      pacienteId: v.pacienteId,
+      idPaciente: v.idPaciente,
+      nome: v.nome,
+      enderecoDigital: v.enderecoDigital || v.codigoCompleto || '',
+      enderecoTexto: v.enderecoTexto || '',
+      microarea: v.microarea || '',
+      latitude: Number(v.latitude),
+      longitude: Number(v.longitude),
+      prioridade: prio,
+      prioridadeCronograma: prio,
+      prioridadeLabel: rotuloPrioridade(prio),
+      condicao,
+      condicaoAtencao,
+      ultimaVisitaEm: tempo.ultimaVisitaIso,
+      ultimaVisitaPtBr: tempo.ultimaVisitaIso ? formatarDataPtBr(tempo.ultimaVisitaIso) : 'Histórico ausente',
+      diasSemVisita: tempo.diasSemVisita,
+      historicoAusente: tempo.historicoAusente,
+      rotuloTempo: tempo.rotuloTempo,
+      proximidadeCalculavel,
+      distanciaPlanejadoMetros,
+      pacientePlanejadoProximo,
+      agrupamentoProximo,
+      rotuloProximidade,
+      pontosAtencao,
+      pontosTempo,
+      pontosProximidade,
+      pontuacao,
+      motivos,
+      motivoResumo: motivos.join(' · '),
+    });
+  }
+
+  candidatos.sort((a, b) => {
+    if (b.pontuacao !== a.pontuacao) return b.pontuacao - a.pontuacao;
+    const da = a.diasSemVisita ?? -1;
+    const db = b.diasSemVisita ?? -1;
+    if (db !== da) return db - da;
+    const distA = a.distanciaPlanejadoMetros ?? Number.MAX_SAFE_INTEGER;
+    const distB = b.distanciaPlanejadoMetros ?? Number.MAX_SAFE_INTEGER;
+    if (distA !== distB) return distA - distB;
+    return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+  });
+
+  const selecionadas = candidatos.slice(0, Math.max(1, limite));
+  if (graph && Array.isArray(graph.edges) && graph.edges.length && ancorasXY.length) {
+    for (const rec of selecionadas.slice(0, 8)) {
+      const refAnc = ancorasXY.find((a) => a.anc.id === rec.pacientePlanejadoProximo?.id)?.anc;
+      if (!refAnc) continue;
+      const r = routeOnGraph(
+        graph,
+        { lat: refAnc.latitude, lon: refAnc.longitude },
+        { lat: rec.latitude, lon: rec.longitude },
+      );
+      if (r?.ok && Number.isFinite(r.distance)) {
+        rec.distanciaViariaMetros = Math.round(r.distance);
+      }
+    }
+  }
+
+  const cap = normalizarCapacidadeVisitas(plano?.capacidadeVisitas);
+  const vagasRestantes = cap != null ? Math.max(0, cap - planejadasPendentes.length) : null;
+
+  return {
+    recomendacoes: selecionadas,
+    capacidadeVisitas: cap,
+    vagasRestantes,
+    totalElegiveis: candidatos.length,
+    ancorasPlanejadas: planejadasPendentes.length,
   };
 }
 
@@ -488,10 +1055,19 @@ export function converterVisitaParaPontoTrajeto(visita, rotulo = 'Parada') {
 
 export function planejarVisitasPeriodo(
   pacientesOuRegistros = [],
-  { periodo = 'semanal', origemCoord = null, visitasAnteriores = [], agora = Date.now() } = {},
+  {
+    periodo = 'livre',
+    capacidadeVisitas = null,
+    origemCoord = null,
+    visitasAnteriores = [],
+    agora = Date.now(),
+  } = {},
 ) {
   const periodoNorm = normalizarPeriodoPlanejamento(periodo);
-  const planoBase = criarPlanoVisitasVazio({ tipo: periodoNorm }, agora);
+  const planoBase = criarPlanoVisitasVazio(
+    { tipo: periodoNorm, capacidadeVisitas },
+    agora,
+  );
   const antPorPaciente = new Map();
   for (const v of visitasAnteriores || []) {
     if (v?.pacienteId) antPorPaciente.set(v.pacienteId, v);
@@ -504,9 +1080,27 @@ export function planejarVisitasPeriodo(
     .map((p, idx) => {
       const pacId = p.id || p.idPaciente || `pac-${idx + 1}`;
       const prev = antPorPaciente.get(pacId);
-      const statusBase = prev?.status
-        ? normalizarStatusVisita(prev.status)
-        : normalizarStatusVisita(p.status, { planejada: p.planejada !== false });
+      const ordemPlanejamento =
+        p.ordemPlanejamento !== undefined
+          ? p.ordemPlanejamento
+          : (prev?.ordemPlanejamento ?? null);
+      const planejadaBool =
+        ordemPlanejamento != null
+          ? true
+          : p.planejada !== undefined
+            ? Boolean(p.planejada)
+            : Boolean(prev?.planejada);
+      const visitadoBool = Boolean(
+        prev?.visitado === true ||
+          prev?.status === STATUS_VISITA.REALIZADA ||
+          p.visitado === true ||
+          p.status === STATUS_VISITA.REALIZADA,
+      );
+      const statusBase = visitadoBool
+        ? STATUS_VISITA.REALIZADA
+        : prev?.status
+          ? normalizarStatusVisita(prev.status, { planejada: planejadaBool })
+          : normalizarStatusVisita(p.status, { planejada: planejadaBool });
       return {
         id: prev?.id || `vis-${pacId}`,
         pacienteId: pacId,
@@ -520,11 +1114,17 @@ export function planejarVisitasPeriodo(
         enderecoTexto: p.enderecoTexto || '',
         microarea: p.microarea || '',
         dataPrevista: p.dataPrevista ?? prev?.dataPrevista ?? null,
-        ultimaVisitaEm: p.ultimaVisitaEm ?? prev?.ultimaVisitaEm ?? null,
+        ultimaVisitaEm: visitadoBool
+          ? (prev?.ultimaVisitaEm || p.ultimaVisitaEm || null)
+          : (p.ultimaVisitaEm ?? prev?.ultimaVisitaEm ?? null),
         prioridadeCronograma: p.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA,
-        planejada: p.planejada !== false,
+        condicao: p.condicao ?? prev?.condicao ?? '',
+        ordemPlanejamento,
+        planejada: planejadaBool,
+        visitado: visitadoBool,
         status: statusBase,
         observacoes: p.observacoes || prev?.observacoes || '',
+        extras: { ...(prev?.extras || {}), ...(p.extras || {}) },
         atualizadoEm: prev?.atualizadoEm || new Date(agora).toISOString(),
       };
     });
@@ -542,8 +1142,8 @@ export function planejarVisitasPeriodo(
   });
 
   const visitasOrdenadas = [
-    ...org.naoRealizadas.map(formatar),
     ...org.planejadasNoPeriodo.map(formatar),
+    ...org.naoRealizadas.map(formatar),
     ...org.baseTerritorial.map(formatar),
     ...org.planejadasForaPeriodo.map(formatar),
     ...org.realizadas.map(formatar),
@@ -593,11 +1193,13 @@ export function sugerirVisitasProximasAoTrajeto({
   }
   const visitasCandidatas = [];
   for (const v of visitasPlanejadas || []) {
-    if (v && v.status !== STATUS_VISITA.REALIZADA) visitasCandidatas.push(v);
+    if (v && v.visitado !== true && v.status !== STATUS_VISITA.REALIZADA) {
+      visitasCandidatas.push(v);
+    }
   }
   for (const p of pacientes || []) {
     const pacId = p?.id || p?.idPaciente;
-    if (!p || !pacId || porPaciente.has(pacId)) continue;
+    if (!p || !pacId || porPaciente.has(pacId) || p.visitado === true) continue;
     if (!Number.isFinite(Number(p.latitude)) || !Number.isFinite(Number(p.longitude))) continue;
     visitasCandidatas.push({
       id: `sug-${pacId}`,
@@ -608,7 +1210,10 @@ export function sugerirVisitasProximasAoTrajeto({
       longitude: Number(p.longitude),
       ultimaVisitaEm: p.ultimaVisitaEm ?? null,
       prioridadeCronograma: p.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA,
+      condicao: p.condicao || '',
+      ordemPlanejamento: p.ordemPlanejamento ?? null,
       planejada: false,
+      visitado: false,
       status: STATUS_VISITA.PLANEJADA,
     });
   }

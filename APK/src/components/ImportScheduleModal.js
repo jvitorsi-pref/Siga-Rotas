@@ -20,9 +20,17 @@ export function ImportScheduleModal({
   if (!visible || !preview) return null;
 
   const registros = Array.isArray(preview.registros) ? preview.registros : [];
+  const resumo = preview.resumo || {};
   const erros = Array.isArray(preview.erros) ? preview.erros : [];
   const avisos = Array.isArray(preview.avisos) ? preview.avisos : [];
+  const inconsistencias = Array.isArray(preview.inconsistencias) ? preview.inconsistencias : [];
   const duplicados = Array.isArray(preview.duplicadosIgnorados) ? preview.duplicadosIgnorados : [];
+  const comOrdem = Number.isFinite(Number(resumo.visitasPlanejadas))
+    ? Number(resumo.visitasPlanejadas)
+    : registros.filter((r) => r.ordemPlanejamento != null).length;
+  const jaVisitados = Number.isFinite(Number(resumo.visitadosNaPlanilha))
+    ? Number(resumo.visitadosNaPlanilha)
+    : registros.filter((r) => r.visitado).length;
   const amostra = registros.slice(0, 8);
 
   return (
@@ -46,13 +54,17 @@ export function ImportScheduleModal({
               <Text style={styles.statValue}>{registros.length}</Text>
               <Text style={styles.statLabel}>Válidos</Text>
             </View>
-            <View style={[styles.statPill, styles.statWarn]}>
-              <Text style={styles.statValue}>{duplicados.length}</Text>
-              <Text style={styles.statLabel}>Duplicados</Text>
+            <View style={[styles.statPill, styles.statMuted]}>
+              <Text style={styles.statValue}>{comOrdem}</Text>
+              <Text style={styles.statLabel}>Com ordem</Text>
             </View>
-            <View style={[styles.statPill, erros.length ? styles.statErr : styles.statMuted]}>
-              <Text style={styles.statValue}>{erros.length}</Text>
-              <Text style={styles.statLabel}>Com erro</Text>
+            <View style={[styles.statPill, styles.statMuted]}>
+              <Text style={styles.statValue}>{jaVisitados}</Text>
+              <Text style={styles.statLabel}>Visitados</Text>
+            </View>
+            <View style={[styles.statPill, erros.length ? styles.statErr : styles.statWarn]}>
+              <Text style={styles.statValue}>{erros.length || inconsistencias.length || duplicados.length}</Text>
+              <Text style={styles.statLabel}>{erros.length ? 'Erros' : 'Avisos'}</Text>
             </View>
           </View>
 
@@ -62,7 +74,7 @@ export function ImportScheduleModal({
               onPress={() => setModoImportacao('mesclar')}
             >
               <Text style={[styles.modeChipText, modoImportacao === 'mesclar' && styles.modeChipTextActive]}>
-                Mesclar com atuais
+                Preservar histórico e mesclar
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -84,11 +96,18 @@ export function ImportScheduleModal({
               amostra.map((reg, idx) => (
                 <View key={`${reg.id}-${idx}`} style={styles.rowCard}>
                   <View style={styles.rowTop}>
-                    <Text style={styles.rowName}>{reg.nome}</Text>
-                    <Text style={styles.rowBadge}>{reg.prioridadeLabel}</Text>
+                    <Text style={styles.rowName}>
+                      {reg.ordemPlanejamento != null ? `#${reg.ordemPlanejamento} · ` : ''}
+                      {reg.nome}
+                    </Text>
+                    <Text style={styles.rowBadge}>
+                      {reg.prioridadeLabel}{reg.visitado ? ' · Visitado' : ''}
+                    </Text>
                   </View>
                   <Text style={styles.rowMeta}>
-                    {reg.enderecoDigital || `${reg.latitude.toFixed(5)}, ${reg.longitude.toFixed(5)}`} · {reg.frequenciaAlvo}
+                    {reg.enderecoDigital || `${Number(reg.latitude).toFixed(5)}, ${Number(reg.longitude).toFixed(5)}`}
+                    {reg.ultimaVisitaEm ? ` · Última: ${reg.ultimaVisitaEm}` : ' · Sem data anterior'}
+                    {reg.ordemPlanejamento != null ? ` · Ordem ${reg.ordemPlanejamento}` : ' · Base p/ recomendação'}
                   </Text>
                   {!!reg.condicao && (
                     <Text style={styles.rowSub}>Condição: {reg.condicao}</Text>

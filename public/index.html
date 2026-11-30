@@ -51,16 +51,26 @@
       <details class="visit-box" id="visit-box">
         <summary class="prefs-box__summary">
           <span>Planejamento de visitas (<span id="visit-pacientes-count">0</span>)</span>
-          <span class="prefs-box__badge" id="visit-summary-badge">0/0 concluídas</span>
+          <span class="prefs-box__badge" id="visit-summary-badge">0 plano · 0/0 visitadas</span>
         </summary>
         <div class="visit-box__body">
-          <div class="visit-periods" role="radiogroup" aria-label="Período de planejamento">
+          <div class="visit-config-row">
+            <label class="visit-cap-label" for="visit-capacity-input">Capacidade (visitas):</label>
+            <input type="number" id="visit-capacity-input" class="visit-cap-input" min="1" max="1000" placeholder="Livre" inputmode="numeric" />
+            <span id="visit-capacity-meta" class="visit-cap-meta"></span>
+          </div>
+
+          <div class="visit-periods visit-periods--4" role="radiogroup" aria-label="Janela opcional de planejamento">
+            <label class="visit-period-chip">
+              <input type="radio" name="visit_periodo" value="livre" checked />
+              <span>Livre</span>
+            </label>
             <label class="visit-period-chip">
               <input type="radio" name="visit_periodo" value="diario" />
               <span>Diário</span>
             </label>
             <label class="visit-period-chip">
-              <input type="radio" name="visit_periodo" value="semanal" checked />
+              <input type="radio" name="visit_periodo" value="semanal" />
               <span>Semanal</span>
             </label>
             <label class="visit-period-chip">
@@ -75,29 +85,43 @@
             <input type="file" id="visit-file-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
           </div>
 
+          <div class="visit-actions-row" id="visit-export-actions" hidden>
+            <button type="button" id="visit-export-full-btn" class="btn btn--export">Exportar completa (.xlsx)</button>
+            <button type="button" id="visit-export-pending-btn" class="btn btn--ghost">Exportar não visitados</button>
+          </div>
+
           <div class="visit-actions-row" id="visit-plan-actions" hidden>
-            <button type="button" id="visit-plan-btn" class="btn btn--ghost">Gerar planejamento</button>
+            <button type="button" id="visit-plan-btn" class="btn btn--ghost">Atualizar recomendações</button>
             <button type="button" id="visit-apply-route-btn" class="btn btn--primary">Aplicar à rota</button>
           </div>
+
+          <div class="visit-search-wrap" id="visit-search-wrap" hidden>
+            <input type="search" id="visit-search-input" class="visit-search-input" placeholder="Buscar paciente por nome, ID, Plus Code ou condição…" autocomplete="off" />
+            <div id="visit-search-results" class="visit-search-results" hidden></div>
+          </div>
+
+          <div id="visit-replace-banner" class="visit-replace-banner" hidden></div>
 
           <p id="visit-feedback" class="gpx-feedback" role="status" hidden></p>
 
           <div id="visit-suggestions-box" class="visit-suggestions" hidden></div>
 
           <div class="visit-filters" id="visit-status-filters" hidden>
-            <button type="button" class="visit-filter-chip is-active" data-visit-filter="todos">Todas</button>
-            <button type="button" class="visit-filter-chip" data-visit-filter="planejada">Planejadas</button>
-            <button type="button" class="visit-filter-chip" data-visit-filter="oportunistica_sugerida">Sugeridas</button>
-            <button type="button" class="visit-filter-chip" data-visit-filter="realizada">Realizadas</button>
+            <button type="button" class="visit-filter-chip is-active" data-visit-filter="planejadas">Planejamento</button>
+            <button type="button" class="visit-filter-chip" data-visit-filter="recomendacoes">Recomendações</button>
+            <button type="button" class="visit-filter-chip" data-visit-filter="realizada">Visitados</button>
             <button type="button" class="visit-filter-chip" data-visit-filter="nao_realizada">Não realizadas</button>
+            <button type="button" class="visit-filter-chip" data-visit-filter="todos">Todos</button>
           </div>
 
           <div id="visit-list" class="visit-list">
-            <p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes da área para gerar o cronograma diário, semanal ou mensal.</p>
+            <p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes, prioridades, condições e ordem de planejamento opcional.</p>
           </div>
 
+          <div id="visit-recommendations-box" class="visit-recommend-box" hidden></div>
+
           <button type="button" id="visit-clear-btn" class="btn btn--danger-outline btn--block" hidden>Limpar planejamento local</button>
-          <p class="visit-clinical-note">Classificação operacional para ordenação em campo; critérios clínicos oficiais são plugáveis via serviço técnico habilitado.</p>
+          <p class="visit-clinical-note">Recomendações apoiam a decisão do ACS com base em prioridade/condição cadastrada, tempo sem visita e proximidade geográfica, sem diagnósticos automáticos; a ordem final é sempre definida pelo ACS.</p>
         </div>
       </details>
     </section>
@@ -573,11 +597,11 @@
           <div class="occ-temp-row">
             <label class="occ-chip">
               <input type="radio" name="visit_import_modo" value="mesclar" checked />
-              <span>Mesclar com atuais</span>
+              <span>Preservar histórico e mesclar</span>
             </label>
             <label class="occ-chip">
               <input type="radio" name="visit_import_modo" value="substituir" />
-              <span>Substituir lista</span>
+              <span>Substituir planejamento</span>
             </label>
           </div>
           <div id="visit-import-preview-lista" class="visit-import-preview"></div>

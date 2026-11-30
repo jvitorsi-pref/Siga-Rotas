@@ -78,17 +78,30 @@ import {
 import { VisitPlanningSection } from './src/components/VisitPlanningSection.js';
 import { ImportScheduleModal } from './src/components/ImportScheduleModal.js';
 import { obterLocalizacaoAtual } from './src/services/currentLocation.js';
+import { criarPeriodoPlanejamento } from './src/planejamento/modeloVisitas.js';
 import {
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
   carregarPlanejamentoMobile,
+  confirmarImportacaoPlanilha,
+  definirCapacidadePlanejamento,
   exportarModeloPlanilhaMobile,
+  exportarPlanilhaVisitasMobile,
   limparPlanejamentoMobile,
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
+  obterVisitasPlanejadasOrdenadas,
   PERIODOS_PLANEJAMENTO,
   planejarVisitasPeriodo,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
   salvarPlanejamentoMobile,
   selecionarELerPlanilhaMobile,
   STATUS_VISITA,
+  substituirPacienteNoPlanejamento,
   sugerirVisitasProximasAoTrajeto,
 } from './src/services/planejamentoMobileService.js';
 import { COLORS } from './src/theme/colors.js';
@@ -131,7 +144,8 @@ export default function App() {
   // Estado de planejamento de visitas ACS (offline-first via SQLite)
   const [pacientesTerritorio, setPacientesTerritorio] = useState([]);
   const [planoVisitas, setPlanoVisitas] = useState(null);
-  const [periodoPlanejamento, setPeriodoPlanejamento] = useState(PERIODOS_PLANEJAMENTO.SEMANAL);
+  const [periodoPlanejamento, setPeriodoPlanejamento] = useState(PERIODOS_PLANEJAMENTO.LIVRE);
+  const [capacidadeVisitas, setCapacidadeVisitas] = useState(null);
   const [visitFeedback, setVisitFeedback] = useState(null);
   const [importPreviewModal, setImportPreviewModal] = useState({
     visible: false,
@@ -433,7 +447,8 @@ export default function App() {
       await refreshCampoUi();
       const carregado = await carregarPlanejamentoMobile(svcCampo.repositorio?.driver);
       setPacientesTerritorio(carregado.pacientes || []);
-      setPeriodoPlanejamento(carregado.periodo || PERIODOS_PLANEJAMENTO.SEMANAL);
+      setPeriodoPlanejamento(carregado.periodo || PERIODOS_PLANEJAMENTO.LIVRE);
+      setCapacidadeVisitas(carregado.plano?.capacidadeVisitas ?? null);
       if (carregado.plano) {
         setPlanoVisitas(carregado.plano);
       } else if (carregado.pacientes?.length) {
@@ -1744,7 +1759,17 @@ export default function App() {
     }
   };
 
-  // Sugestões oportunísticas e marcadores do planejamento de visitas
+  // Recomendações, sugestões oportunísticas e marcadores do planejamento de visitas
+  const recomendacoesInfo = useMemo(() => {
+    if (!planoVisitas?.visitas?.length) {
+      return { recomendacoes: [], capacidadeVisitas, vagasRestantes: null, totalElegiveis: 0, ancorasPlanejadas: 0 };
+    }
+    return recomendarVisitasParaPlanejamento(planoVisitas, {
+      limite: 12,
+      pontoReferencia: currentLocation || (lista.pontos[0]?.latitude != null ? lista.pontos[0] : null),
+    });
+  }, [planoVisitas, capacidadeVisitas, currentLocation, lista.pontos]);
+
   const sugestoesProximas = useMemo(() => {
     if (!routeResult?.ok || !routeResult?.geometry || !pacientesTerritorio.length) return [];
     return sugerirVisitasProximasAoTrajeto({
@@ -1765,7 +1790,7 @@ export default function App() {
           nome: v.nome,
           latitude: v.latitude,
           longitude: v.longitude,
-          status: v.status,
+          status: v.visitado ? STATUS_VISITA.REALIZADA : v.status,
         });
       }
     }
@@ -1793,6 +1818,19 @@ export default function App() {
     });
   }, [periodoPlanejamento]);
 
+  const aplicarMudancaPlano = useCallback(async (novoPlano, feedbackOk = null) => {
+    if (!novoPlano) return;
+    const pacs = Array.isArray(novoPlano.pacientes) ? novoPlano.pacientes : pacientesTerritorio;
+    setPacientesTerritorio(pacs);
+    setPlanoVisitas(novoPlano);
+    setCapacidadeVisitas(novoPlano.capacidadeVisitas ?? null);
+    await persistirPlanejamento(pacs, novoPlano, periodoPlanejamento);
+    if (feedbackOk) {
+      setVisitFeedback({ status: 'ok', message: feedbackOk });
+      setStatus(feedbackOk, 'ok');
+    }
+  }, [pacientesTerritorio, persistirPlanejamento, periodoPlanejamento, setStatus]);
+
   const handleDownloadTemplatePlanilha = async () => {
     const res = await exportarModeloPlanilhaMobile();
     if (res?.ok) {
@@ -1803,9 +1841,25 @@ export default function App() {
     }
   };
 
+  const handleExportarPlanilhaMobile = async (apenasNaoVisitados = false) => {
+    const res = await exportarPlanilhaVisitasMobile({
+      plano: planoVisitas,
+      apenasNaoVisitados,
+    });
+    if (res?.ok) {
+      setVisitFeedback({ status: 'ok', message: res.mensagem });
+      setStatus(res.mensagem, 'ok');
+    } else if (!res?.cancelado) {
+      setVisitFeedback({ status: 'error', message: res?.mensagem || 'Não foi possível exportar a planilha.' });
+    }
+  };
+
   const handlePickImportPlanilha = async () => {
     setVisitFeedback(null);
-    const res = await selecionarELerPlanilhaMobile();
+    const res = await selecionarELerPlanilhaMobile({
+      pacientesExistentes: planoVisitas?.pacientes || pacientesTerritorio,
+      visitasExistentes: planoVisitas?.visitas || [],
+    });
     if (!res?.ok) {
       if (!res?.cancelado) {
         setVisitFeedback({ status: 'error', message: res?.mensagem || 'Falha ao importar planilha.' });
@@ -1819,70 +1873,66 @@ export default function App() {
     });
   };
 
-  const handleConfirmImportPlanilha = async ({ registros, substituir }) => {
-    const base = substituir ? [] : pacientesTerritorio;
-    const mapa = new Map();
-    for (const item of [...base, ...(registros || [])]) {
-      if (item?.id) mapa.set(item.id, item);
-    }
-    const listaFinal = [...mapa.values()];
-    const novoPlano = planejarVisitasPeriodo(listaFinal, {
-      periodo: periodoPlanejamento,
-      origemCoord: lista.pontos[0]?.latitude != null ? lista.pontos[0] : null,
-      visitasAnteriores: planoVisitas?.visitas || [],
+  const handleConfirmImportPlanilha = async ({ substituir }) => {
+    const preview = importPreviewModal.preview;
+    const conf = confirmarImportacaoPlanilha(preview, {
+      planoExistente: planoVisitas,
+      substituirCronograma: Boolean(substituir),
+      preservarVisitados: true,
+      preservarOrdensPendentes: !substituir,
+      capacidadeVisitas: capacidadeVisitas ?? undefined,
+      periodo: { tipo: periodoPlanejamento },
     });
-    setPacientesTerritorio(listaFinal);
-    setPlanoVisitas(novoPlano);
+    if (!conf?.ok) {
+      setVisitFeedback({ status: 'error', message: conf?.message || 'Falha ao confirmar importação.' });
+      return;
+    }
     setImportPreviewModal({ visible: false, arquivo: '', preview: null });
-    await persistirPlanejamento(listaFinal, novoPlano, periodoPlanejamento);
-    const msg = `${registros.length} paciente(s) carregado(s) e ${novoPlano.visitas.length} visita(s) planejada(s).`;
-    setVisitFeedback({ status: 'ok', message: msg });
-    setStatus(msg, 'ok');
+    const planejadasPendentes = obterVisitasPlanejadasOrdenadas(conf.plano, { incluirVisitadas: false });
+    const msg = `${conf.totalPacientes} paciente(s) carregado(s) (${planejadasPendentes.length} na ordem de planejamento).`;
+    await aplicarMudancaPlano(conf.plano, msg);
   };
 
   const handleChangePeriodoPlanejamento = async (novoPeriodo) => {
     const norm = normalizarPeriodoPlanejamento(novoPeriodo);
     setPeriodoPlanejamento(norm);
-    const novoPlano = pacientesTerritorio.length
-      ? planejarVisitasPeriodo(pacientesTerritorio, {
-          periodo: norm,
-          origemCoord: lista.pontos[0]?.latitude != null ? lista.pontos[0] : null,
-          visitasAnteriores: planoVisitas?.visitas || [],
-        })
-      : null;
+    if (!planoVisitas) return;
+    const novoPlano = {
+      ...planoVisitas,
+      periodo: criarPeriodoPlanejamento({ tipo: norm }),
+      atualizadoEm: new Date().toISOString(),
+    };
     setPlanoVisitas(novoPlano);
     await persistirPlanejamento(pacientesTerritorio, novoPlano, norm);
   };
 
+  const handleChangeCapacidade = async (novaCap) => {
+    setCapacidadeVisitas(novaCap);
+    if (!planoVisitas) return;
+    const novoPlano = definirCapacidadePlanejamento(planoVisitas, novaCap);
+    await aplicarMudancaPlano(novoPlano);
+  };
+
   const handleGenerateVisitPlan = async () => {
-    if (!pacientesTerritorio.length) return;
-    const novoPlano = planejarVisitasPeriodo(pacientesTerritorio, {
-      periodo: periodoPlanejamento,
-      origemCoord: lista.pontos[0]?.latitude != null ? lista.pontos[0] : null,
-      visitasAnteriores: planoVisitas?.visitas || [],
-    });
-    setPlanoVisitas(novoPlano);
-    await persistirPlanejamento(pacientesTerritorio, novoPlano, periodoPlanejamento);
-    setVisitFeedback({ status: 'ok', message: `Planejamento atualizado com ${novoPlano.visitas.length} visita(s).` });
+    if (!planoVisitas) return;
+    const novoPlano = { ...planoVisitas, atualizadoEm: new Date().toISOString() };
+    await aplicarMudancaPlano(
+      novoPlano,
+      `Recomendações atualizadas (${recomendacoesInfo.recomendacoes.length} sugestão(ões) elegível(is)).`,
+    );
   };
 
   const handleUpdateVisitStatus = async (visitaId, novoStatus) => {
+    if (!planoVisitas) return;
     const statusNorm = normalizarStatusVisita(novoStatus);
-    const visitasAtualizadas = (planoVisitas?.visitas || []).map((v) =>
-      v.id === visitaId ? { ...v, status: statusNorm, atualizadoEm: new Date().toISOString() } : v,
-    );
-    const pacientesAtualizados = pacientesTerritorio.map((p) => {
-      const visitaAlvo = visitasAtualizadas.find((v) => v.id === visitaId && v.pacienteId === p.id);
-      if (!visitaAlvo) return p;
-      return {
-        ...p,
-        ultimaVisitaEm: statusNorm === STATUS_VISITA.REALIZADA ? new Date().toISOString() : p.ultimaVisitaEm,
-      };
-    });
-    const novoPlano = planoVisitas ? { ...planoVisitas, visitas: visitasAtualizadas } : null;
-    setPacientesTerritorio(pacientesAtualizados);
-    setPlanoVisitas(novoPlano);
-    await persistirPlanejamento(pacientesAtualizados, novoPlano, periodoPlanejamento);
+    const novoPlano = atualizarStatusVisita(planoVisitas, visitaId, statusNorm);
+    const msg =
+      statusNorm === STATUS_VISITA.REALIZADA
+        ? 'Visita marcada como realizada (visitado=SIM e última visita atualizada).'
+        : statusNorm === STATUS_VISITA.NAO_REALIZADA
+          ? 'Visita marcada como não realizada (permanece pendente no ciclo).'
+          : 'Status da visita reaberto para pendente.';
+    await aplicarMudancaPlano(novoPlano, msg);
   };
 
   const adicionarVisitasAoTrajeto = useCallback((visitasAlvo) => {
@@ -1932,6 +1982,7 @@ export default function App() {
   const handleClearVisits = async () => {
     setPacientesTerritorio([]);
     setPlanoVisitas(null);
+    setCapacidadeVisitas(null);
     setVisitFeedback({ status: 'ok', message: 'Planejamento local de visitas removido.' });
     await limparPlanejamentoMobile(campoServiceRef.current?.repositorio?.driver);
   };
@@ -2055,19 +2106,43 @@ export default function App() {
               pacientes={pacientesTerritorio}
               plano={planoVisitas}
               periodo={periodoPlanejamento}
+              capacidadeVisitas={capacidadeVisitas}
               sugestoesProximas={sugestoesProximas}
+              recomendacoesInfo={recomendacoesInfo}
               feedback={visitFeedback}
               onChangePeriodo={handleChangePeriodoPlanejamento}
+              onChangeCapacidade={handleChangeCapacidade}
               onPickImport={handlePickImportPlanilha}
               onDownloadTemplate={handleDownloadTemplatePlanilha}
+              onExportFull={() => handleExportarPlanilhaMobile(false)}
+              onExportPending={() => handleExportarPlanilhaMobile(true)}
               onGeneratePlan={handleGenerateVisitPlan}
               onApplyToRoute={() => {
-                const pendentes = (planoVisitas?.visitas || []).filter(
-                  (v) => v.status === STATUS_VISITA.PLANEJADA,
-                );
-                adicionarVisitasAoTrajeto(pendentes);
+                const pendentesOrdenadas = obterVisitasPlanejadasOrdenadas(planoVisitas, { incluirVisitadas: false });
+                adicionarVisitasAoTrajeto(pendentesOrdenadas);
               }}
               onAddVisitToRoute={(visita) => adicionarVisitasAoTrajeto([visita])}
+              onAddPatientToPlan={(id) =>
+                aplicarMudancaPlano(adicionarPacienteAoPlanejamento(planoVisitas, id), 'Paciente incluído na ordem do planejamento.')
+              }
+              onRemovePatientFromPlan={(id) =>
+                aplicarMudancaPlano(removerPacienteDoPlanejamento(planoVisitas, id), 'Paciente removido da ordem (mantido na base).')
+              }
+              onReorderPatient={(id, dir) =>
+                aplicarMudancaPlano(reordenarPacienteNoPlanejamento(planoVisitas, id, dir))
+              }
+              onReplacePatient={(saindoId, entrandoId) =>
+                aplicarMudancaPlano(substituirPacienteNoPlanejamento(planoVisitas, saindoId, entrandoId), 'Substituição aplicada preservando a vaga.')
+              }
+              onAcceptRecommendation={(id) =>
+                aplicarMudancaPlano(adicionarPacienteAoPlanejamento(planoVisitas, id), 'Recomendação aceita no planejamento.')
+              }
+              onDismissRecommendation={(id) =>
+                aplicarMudancaPlano(recusarRecomendacao(planoVisitas, id), 'Recomendação dispensada neste ciclo.')
+              }
+              onRestoreDismissed={() =>
+                aplicarMudancaPlano(restaurarRecomendacoesRecusadas(planoVisitas), 'Recomendações recusadas restauradas.')
+              }
               onUpdateVisitStatus={handleUpdateVisitStatus}
               onFocusVisit={(visita) => {
                 if (visita?.latitude != null && visita?.longitude != null) {

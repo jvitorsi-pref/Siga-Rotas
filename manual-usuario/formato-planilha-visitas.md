@@ -1,37 +1,46 @@
 # Formato da Planilha Excel (.xlsx) — Planejamento Inteligente de Visitas (ACS)
 
-O **SIGA APP** aceita planilhas `.xlsx` flexíveis para importar o cronograma de visitas domiciliares do Agente Comunitário de Saúde (ACS) e a base territorial de pacientes próximos para sugestões oportunísticas.
+O **SIGA-Rotas** utiliza planilhas `.xlsx` como mecanismo principal de entrada, continuidade entre ciclos e retorno de trabalho do Agente Comunitário de Saúde (ACS), funcionando totalmente offline no navegador e no aplicativo Android sem depender de APIs externas.
 
-Você também pode baixar um **modelo `.xlsx` pronto** diretamente dentro da seção **Planejamento de Visitas** do aplicativo (tanto no Android quanto na versão Web).
+Você pode baixar um **modelo `.xlsx` pronto** ou exportar a planilha atualizada diretamente na seção **Planejamento de visitas** (Web e APK).
 
 ---
 
-## 1. Colunas aceitas (flexível a variações de cabeçalho)
+## 1. Colunas padrão reconhecidas
 
-Os nomes de coluna ignoram maiúsculas/minúsculas, acentos e espaços.
+Os cabeçalhos aceitam variações comuns e ignoram acentos, espaços e maiúsculas/minúsculas. Colunas adicionais presentes no seu arquivo original também são preservadas na exportação.
 
-| Coluna recomendada | Variações aceitas | Obrigatória? | Formato esperado |
+| Coluna padrão | Variações aceitas | Obrigatória? | Formato e significado |
 | --- | --- | --- | --- |
-| `id_paciente` | `id`, `codigo_paciente`, `prontuario`, `cns`, `cartao_sus`, `identificador` | Recomendada | Código único do prontuário/cadastro (evita duplicidades em reimportações) |
+| `id_paciente` | `id`, `codigo_paciente`, `prontuario`, `cns`, `cartao_sus`, `identificador` | Recomendada | Identificador único do paciente para deduplicação e continuidade entre exportações e reimportações |
 | `nome_paciente` | `nome`, `paciente`, `cidadao`, `nome_completo` | **Sim** (ou `id_paciente`) | Nome completo ou identificação do domicílio |
-| `endereco_digital` | `cep_digital`, `plus_code`, `pluscode`, `codigo_plus` | **Sim** (ou `latitude` + `longitude`) | CEP Digital / Plus Code em Santo André (curto `8FP9+J6` ou completo `588M8FP9+J6`) |
-| `latitude` e `longitude` | `lat`, `lon`, `lng`, `coordenadas` | Opcional se houver `endereco_digital` | Coordenadas decimais WGS84 dentro de Santo André (ex.: `-23.6639`, `-46.5318`) |
-| `endereco` | `logradouro`, `rua`, `endereco_completo`, `referencia` | Opcional | Descrição textual do endereço para conferência do ACS |
-| `microarea` | `micro_area`, `equipe`, `area`, `territorio` | Opcional | Identificação da microárea |
-| `data_prevista` | `data_visita`, `data`, `data_agendada`, `data_planejada` | Opcional | `DD/MM/AAAA`, `AAAA-MM-DD` ou célula de data nativa do Excel |
-| `ultima_visita` | `data_ultima_visita`, `ultimo_atendimento`, `dias_sem_visita` | Opcional | Data da última visita (`DD/MM/AAAA` ou `AAAA-MM-DD`) ou número de dias |
-| `prioridade` | `prioridade_cronograma`, `ordem_prioridade` | Opcional | `alta`, `media` ou `baixa` (definida pelo cronograma do ACS) |
-| `planejada` | `no_cronograma`, `cronograma`, `tipo_visita` | Opcional (padrão `SIM`) | `SIM` para visita planejada do período; `NAO` para paciente territorial elegível como sugestão próxima |
-| `status_visita` | `status`, `situacao` | Opcional (padrão `planejada`) | `planejada`, `realizada` ou `nao_realizada` |
-| `observacoes` | `observacao`, `notas`, `obs`, `acompanhamento`, `grupo` | Opcional | Notas operacionais da visita |
+| `endereco_digital` | `cep_digital`, `plus_code`, `pluscode`, `codigo_plus` | **Sim** (ou `latitude` + `longitude`) | Plus Code / Endereço Digital de Santo André (`8FP9+J6` ou completo `588M8FP9+J6`) |
+| `prioridade` | `prioridade_cronograma`, `ordem_prioridade`, `urgencia_agenda` | Opcional | `alta`, `media` ou `baixa` (padrão `media`) |
+| `ultima_visita` | `data_ultima_visita`, `ultimo_atendimento` | Opcional | Data da última visita efetivamente realizada (`DD/MM/AAAA`, `AAAA-MM-DD` ou serial Excel). Se vazia, o app indica explicitamente **"Histórico ausente"** |
+| `condicao` | `condicoes`, `condicao_clinica`, `condicao_informada`, `acompanhamento`, `grupo` | Opcional | Informações ou condições relevantes cadastradas pelo ACS (o sistema nunca inventa diagnósticos) |
+| `ordem_planejamento` | `ordem_visita`, `ordem`, `posicao_planejamento`, `posicao`, `sequencia` | Opcional | Número inteiro positivo (`1`, `2`, `3`…) definindo a intenção de ordem do ACS. **Vazia** significa paciente disponível na base para recomendações |
+| `visitado` | `visita_realizada`, `realizada`, `concluida`, `atendido` | Opcional (padrão `NÃO`) | `SIM` quando a visita foi efetivamente realizada; `NÃO` quando ainda está pendente |
+
+Colunas opcionais complementares também reconhecidas e preservadas: `latitude`, `longitude`, `coordenadas`, `endereco`, `microarea`, `data_prevista`, `observacoes` e quaisquer colunas extras da sua planilha.
 
 ---
 
-## 2. Regras de validação, período e sugestões oportunísticas
+## 2. Regras de planejamento, recomendações e controle de visitas
 
-- **Localização reutilizando o projeto**: o importador resolve o `endereco_digital` pelo algoritmo oficial do CEP Digital (`core/enderecoDigital.js`) ou gera automaticamente o Plus Code a partir de `latitude`/`longitude`. Coordenadas fora de Santo André ou linhas sem localização válida são apontadas na pré-visualização com número da linha e mensagem clara — o app nunca inventa coordenadas.
-- **Período configurável**: ao importar ou consultar o cronograma, o ACS define livremente a janela de planejamento (7, 14, 15, 30 dias ou intervalo personalizado de datas), sem ficar preso a 1 semana.
-- **Deduplicação**: linhas repetidas na mesma planilha ou pacientes já importados anteriormente são mesclados automaticamente usando `id_paciente` (ou nome + Plus Code/coordenadas), preservando o status de visitas já concluídas.
-- **Pré-visualização antes de confirmar**: antes de gravar, o app exibe quantos registros são válidos, novos, atualizações, planejados vs. base territorial e eventuais erros por linha.
-- **Sugestões oportunísticas**: pacientes próximos não incluídos na rota ativa aparecem apenas como **sugestões contextuais** (ex.: quando uma visita é marcada como **Não realizada** ou próximo ao deslocamento atual). O ACS escolhe explicitamente se deseja clicar em **+ Incluir na rota**.
-- **Extensibilidade clínica futura**: o sistema não inventa pontuações nem regras médicas; informações como prioridade do cronograma e dias sem visita são transparentes e ficam prontas para integração futura de regras clínicas oficiais.
+- **Ordem manual sob controle do ACS**: somente pacientes com `ordem_planejamento` preenchida integram a lista planejada do ciclo; o sistema **nunca** sobrescreve a ordem definida manualmente pelo ACS nem força ciclos diários/semanais fixos. É possível informar livremente a **capacidade de visitas** desejada e adicionar, remover, substituir ou reordenar (`↑`/`↓`) qualquer vaga.
+- **Recomendações inteligentes transparentes**: pacientes sem `ordem_planejamento` e com `visitado = NÃO` são ranqueados considerando em conjunto:
+  1. Necessidade de atenção, `prioridade` informada e `condicao` cadastrada (**urgências têm precedência estrita sobre proximidade**);
+  2. Tempo decorrido desde `ultima_visita` (sinalizando claramente quando o histórico estiver ausente);
+  3. Proximidade geográfica aos pacientes já planejados (para formar agrupamentos eficientes de trajeto).
+- **Cada recomendação exibe** nome, Endereço Digital, prioridade, condição registrada, última visita, tempo transcorrido, proximidade calculada e o motivo transparente da sugestão. O ACS pode **Aceitar**, **Recusar**, **Substituir** uma vaga existente ou buscar qualquer paciente da base territorial.
+- **Visita realizada vs. inclusão em rota**: incluir pacientes no trajeto (`Aplicar à rota` ou `+ Rota`) usa exclusivamente o roteador existente e **não** marca a visita como realizada. Somente a confirmação explícita de visita realizada atualiza `visitado = SIM` e grava a data efetiva em `ultima_visita`; visitas marcadas como **Não realizada** mantêm o paciente pendente sem alterar `ultima_visita`. Pacientes já visitados neste ciclo não voltam a ser recomendados automaticamente.
+
+---
+
+## 3. Exportação e continuidade sem perda de dados
+
+O aplicativo oferece dois arquivos `.xlsx`:
+1. **`visitas-completo-siga.xlsx`** *(exportação principal)*: exporta **todos os pacientes** preservando IDs, prioridades, condições, colunas extras e `ordem_planejamento` pendentes, com `visitado` (`SIM`/`NÃO`) e `ultima_visita` atualizados.
+2. **`visitas-nao-visitados-siga.xlsx`** *(exportação secundária)*: exporta apenas os registros ainda não visitados (`visitado = NÃO`).
+
+Ao reimportar a planilha completa atualizada no próximo ciclo (modo padrão **Preservar histórico e mesclar**), o sistema mantém histórico de visitas concluídas, ordens pendentes e dados cadastrais sem duplicar registros nem apagar o planejamento em aberto.

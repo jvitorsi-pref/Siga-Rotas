@@ -57,13 +57,33 @@ import {
   PERIODOS_PLANEJAMENTO,
   STATUS_VISITA,
   STATUS_VISITA_META,
+  calcularTempoTranscorrido,
+  criarPeriodoPlanejamento,
+  formatarDataPtBr,
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
 } from '../planejamento/modeloVisitas.js';
-import { gerarModeloPlanilhaVisitasXlsx } from '../planejamento/xlsxCodec.js';
-import { importarPlanilhaVisitas } from '../planejamento/importadorExcel.js';
 import {
+  exportarPlanilhaVisitasXlsx,
+  gerarModeloPlanilhaVisitasXlsx,
+} from '../planejamento/xlsxCodec.js';
+import {
+  confirmarImportacaoPlanilha,
+  importarPlanilhaVisitas,
+} from '../planejamento/importadorExcel.js';
+import {
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
+  definirCapacidadePlanejamento,
+  obterVisitasPlanejadasOrdenadas,
+  pesquisarPacientesPlanejamento,
   planejarVisitasPeriodo,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  substituirPacienteNoPlanejamento,
   sugerirVisitasProximasAoTrajeto,
 } from '../planejamento/planejamentoVisitas.js';
 import { normalizarPreferencias } from '../ocorrencias/preferencias.js';
@@ -153,8 +173,11 @@ import {
     localizacaoAtual: null,
     pacientesTerritorio: [],
     planoVisitas: null,
-    periodoPlanejamento: PERIODOS_PLANEJAMENTO.SEMANAL,
-    filtroStatusVisitas: 'todos',
+    periodoPlanejamento: PERIODOS_PLANEJAMENTO.LIVRE,
+    capacidadeVisitas: null,
+    filtroStatusVisitas: 'planejadas',
+    buscaVisitas: '',
+    substituindoVisitaId: null,
     previewImportacaoPlanilha: null,
     rotasDisponiveis: [],
     rotaSelecionadaId: null,
@@ -227,16 +250,26 @@ import {
     sheetExpandBtn: $('#sheet-expand-btn'),
     visitPacientesCount: $('#visit-pacientes-count'),
     visitSummaryBadge: $('#visit-summary-badge'),
+    visitCapacityInput: $('#visit-capacity-input'),
+    visitCapacityMeta: $('#visit-capacity-meta'),
     visitImportBtn: $('#visit-import-btn'),
     visitTemplateBtn: $('#visit-template-btn'),
     visitFileInput: $('#visit-file-input'),
+    visitExportActions: $('#visit-export-actions'),
+    visitExportFullBtn: $('#visit-export-full-btn'),
+    visitExportPendingBtn: $('#visit-export-pending-btn'),
     visitPlanActions: $('#visit-plan-actions'),
     visitPlanBtn: $('#visit-plan-btn'),
     visitApplyRouteBtn: $('#visit-apply-route-btn'),
+    visitSearchWrap: $('#visit-search-wrap'),
+    visitSearchInput: $('#visit-search-input'),
+    visitSearchResults: $('#visit-search-results'),
+    visitReplaceBanner: $('#visit-replace-banner'),
     visitFeedback: $('#visit-feedback'),
     visitSuggestionsBox: $('#visit-suggestions-box'),
     visitStatusFilters: $('#visit-status-filters'),
     visitList: $('#visit-list'),
+    visitRecommendationsBox: $('#visit-recommendations-box'),
     visitClearBtn: $('#visit-clear-btn'),
     visitImportModal: $('#visit-import-modal'),
     visitImportArquivo: $('#visit-import-arquivo'),
@@ -4209,6 +4242,7 @@ import {
       pacientes: state.pacientesTerritorio,
       plano: state.planoVisitas,
       periodo: state.periodoPlanejamento,
+      capacidadeVisitas: state.capacidadeVisitas,
       atualizadoEm: new Date().toISOString(),
     };
     try {
@@ -4221,6 +4255,26 @@ import {
       if (drv?.savePlanoVisitas) await drv.savePlanoVisitas(payload);
     } catch {
       /* mantém localStorage */
+    }
+  }
+
+  async function aplicarMudancaPlanoWeb(novoPlano, msgFeedback = null) {
+    if (!novoPlano) return;
+    state.planoVisitas = novoPlano;
+    state.pacientesTerritorio = Array.isArray(novoPlano.pacientes)
+      ? novoPlano.pacientes
+      : state.pacientesTerritorio;
+    state.capacidadeVisitas = novoPlano.capacidadeVisitas ?? null;
+    if (els.visitCapacityInput) {
+      els.visitCapacityInput.value =
+        state.capacidadeVisitas != null ? String(state.capacidadeVisitas) : '';
+    }
+    renderizarPlanejamentoVisitasWeb();
+    atualizarResumoSheetWeb();
+    await persistirPlanejamentoWeb();
+    if (msgFeedback) {
+      mostrarFeedbackVisitas(msgFeedback, 'ok');
+      setStatus(msgFeedback, 'ok');
     }
   }
 
@@ -4242,10 +4296,18 @@ import {
     }
     if (carregado && Array.isArray(carregado.pacientes)) {
       state.pacientesTerritorio = carregado.pacientes;
-      state.periodoPlanejamento = normalizarPeriodoPlanejamento(carregado.periodo || 'semanal');
+      state.periodoPlanejamento = normalizarPeriodoPlanejamento(
+        carregado.periodo || carregado.plano?.periodo?.tipo || 'livre',
+      );
       state.planoVisitas = carregado.plano || (carregado.pacientes.length
         ? planejarVisitasPeriodo(carregado.pacientes, { periodo: state.periodoPlanejamento })
         : null);
+      state.capacidadeVisitas =
+        carregado.capacidadeVisitas ?? state.planoVisitas?.capacidadeVisitas ?? null;
+    }
+    if (els.visitCapacityInput) {
+      els.visitCapacityInput.value =
+        state.capacidadeVisitas != null ? String(state.capacidadeVisitas) : '';
     }
     document.querySelectorAll('input[name="visit_periodo"]').forEach((r) => {
       r.checked = r.value === state.periodoPlanejamento;
@@ -4269,7 +4331,12 @@ import {
     visitSource.clear();
     const mapa = new Map();
     for (const v of visitasPlano || []) {
-      if (v?.latitude != null && v?.longitude != null) mapa.set(v.pacienteId || v.id, v);
+      if (v?.latitude != null && v?.longitude != null) {
+        mapa.set(v.pacienteId || v.id, {
+          ...v,
+          status: v.visitado ? STATUS_VISITA.REALIZADA : v.status,
+        });
+      }
     }
     for (const s of sugestoes || []) {
       const key = s.pacienteId || s.id;
@@ -4322,32 +4389,117 @@ import {
     atualizarMarcadores();
     const msg =
       validas.length === 1
-        ? `Visita "${validas[0].nome}" incluída no trajeto.`
-        : `${validas.length} visita(s) aplicada(s) ao trajeto.`;
+        ? `Visita "${validas[0].nome}" incluída no trajeto (ainda pendente até confirmação da visita).`
+        : `${validas.length} visita(s) planejada(s) aplicada(s) ao trajeto na ordem definida.`;
     mostrarFeedbackVisitas(msg, 'ok');
     setStatus(msg, 'ok');
     atualizarResumoSheetWeb();
   }
 
+  function rotuloPrioridadeWeb(p) {
+    if (p === 'alta') return 'Alta';
+    if (p === 'baixa') return 'Baixa';
+    return 'Média';
+  }
+
   function renderizarPlanejamentoVisitasWeb() {
     const pacientes = state.pacientesTerritorio || [];
     const visitasPlano = Array.isArray(state.planoVisitas?.visitas) ? state.planoVisitas.visitas : [];
+    const planejadasPendentes = obterVisitasPlanejadasOrdenadas(state.planoVisitas, { incluirVisitadas: false });
     const sugestoes = calcularSugestoesVisitasWeb();
-    const realizadas = visitasPlano.filter((v) => v.status === STATUS_VISITA.REALIZADA).length;
-    const planejadas = visitasPlano.filter((v) => v.status === STATUS_VISITA.PLANEJADA).length;
+    const realizadas = visitasPlano.filter((v) => v.visitado === true || v.status === STATUS_VISITA.REALIZADA).length;
+    const capEfetiva = state.capacidadeVisitas ?? state.planoVisitas?.capacidadeVisitas ?? null;
+
+    const pontoRef =
+      state.localizacaoAtual ||
+      (state.lista.pontos[0]?.latitude != null ? state.lista.pontos[0] : null);
+    const recRes = visitasPlano.length
+      ? recomendarVisitasParaPlanejamento(state.planoVisitas, { limite: 12, pontoReferencia: pontoRef })
+      : { recomendacoes: [], totalElegiveis: 0 };
+    const recomendacoes = recRes.recomendacoes || [];
+    const recusadosCount = Array.isArray(state.planoVisitas?.recusadosIds)
+      ? state.planoVisitas.recusadosIds.length
+      : 0;
 
     if (els.visitPacientesCount) els.visitPacientesCount.textContent = String(pacientes.length);
     if (els.visitSummaryBadge) {
-      els.visitSummaryBadge.textContent = `${realizadas}/${visitasPlano.length} concluídas`;
+      els.visitSummaryBadge.textContent = `${planejadasPendentes.length} plano · ${realizadas}/${visitasPlano.length} visitadas`;
     }
+    if (els.visitCapacityMeta) {
+      els.visitCapacityMeta.textContent =
+        capEfetiva != null ? `${planejadasPendentes.length}/${capEfetiva} vagas` : 'Livre';
+    }
+    if (els.visitExportActions) els.visitExportActions.hidden = pacientes.length === 0;
     if (els.visitPlanActions) els.visitPlanActions.hidden = pacientes.length === 0;
+    if (els.visitSearchWrap) els.visitSearchWrap.hidden = pacientes.length === 0;
     if (els.visitApplyRouteBtn) {
-      els.visitApplyRouteBtn.hidden = planejadas === 0;
-      els.visitApplyRouteBtn.textContent = `Aplicar à rota (${planejadas})`;
+      els.visitApplyRouteBtn.hidden = planejadasPendentes.length === 0;
+      els.visitApplyRouteBtn.textContent = `Aplicar à rota (${planejadasPendentes.length})`;
     }
     if (els.visitClearBtn) els.visitClearBtn.hidden = pacientes.length === 0;
 
     renderizarMarcadoresVisitasMapa(visitasPlano, sugestoes);
+
+    const substituindoObj = state.substituindoVisitaId
+      ? planejadasPendentes.find((v) => v.id === state.substituindoVisitaId) || null
+      : null;
+    if (els.visitReplaceBanner) {
+      if (substituindoObj) {
+        els.visitReplaceBanner.hidden = false;
+        els.visitReplaceBanner.innerHTML =
+          `<span>Substituindo vaga <b>#${substituindoObj.ordemPlanejamento ?? ''} (${escapeHtml(substituindoObj.nome)})</b>. Selecione abaixo ou na busca quem entra no lugar.</span>` +
+          '<button type="button" class="mini" id="visit-replace-cancel">Cancelar</button>';
+      } else {
+        els.visitReplaceBanner.hidden = true;
+        els.visitReplaceBanner.innerHTML = '';
+      }
+    }
+
+    if (els.visitSearchResults) {
+      const q = state.buscaVisitas.trim();
+      if (!q || !visitasPlano.length) {
+        els.visitSearchResults.hidden = true;
+        els.visitSearchResults.innerHTML = '';
+      } else {
+        const achados = pesquisarPacientesPlanejamento(state.planoVisitas, q, { limite: 15 });
+        els.visitSearchResults.hidden = false;
+        if (!achados.length) {
+          els.visitSearchResults.innerHTML = '<div class="campo-vazio">Nenhum paciente encontrado.</div>';
+        } else {
+          els.visitSearchResults.innerHTML = achados
+            .map((item) => {
+              const tag = item.visitado
+                ? 'Visitado (SIM)'
+                : item.ordemPlanejamento != null
+                  ? `Plano #${item.ordemPlanejamento}`
+                  : item.rotuloTempo;
+              const btnPlano = substituindoObj && !item.visitado && item.id !== substituindoObj.id
+                ? `<button type="button" class="mini mini--accent" data-visit-replace-target="${escapeHtml(item.id)}">⇄ Substituir</button>`
+                : !item.visitado && item.ordemPlanejamento == null
+                  ? `<button type="button" class="mini" data-visit-plan-add="${escapeHtml(item.id)}">+ Planejar</button>`
+                  : '';
+              return (
+                '<div class="visit-search-item">' +
+                '<div><b>' +
+                escapeHtml(item.nome) +
+                '</b>' +
+                (item.idPaciente ? ` <small>(${escapeHtml(item.idPaciente)})</small>` : '') +
+                '<br /><small>' +
+                escapeHtml(item.enderecoDigital || 'Sem Plus Code') +
+                ' · ' +
+                escapeHtml(item.prioridadeLabel) +
+                ' · ' +
+                escapeHtml(tag) +
+                (item.condicao ? ' · ' + escapeHtml(item.condicao) : '') +
+                '</small></div>' +
+                `<div style="display:flex;gap:4px">${btnPlano}<button type="button" class="mini" data-visit-add-route="${escapeHtml(item.id)}">+ Rota</button></div>` +
+                '</div>'
+              );
+            })
+            .join('');
+        }
+      }
+    }
 
     if (els.visitSuggestionsBox) {
       if (!sugestoes.length) {
@@ -4367,8 +4519,8 @@ import {
                 escapeHtml(s.nome) +
                 '</b><br /><small>' +
                 Math.round(s.distanciaTrajetoMetros || 0) +
-                ' m da rota · Prioridade ' +
-                Math.round(s.pontuacaoPrioridade || 0) +
+                ' m da rota · ' +
+                escapeHtml(s.motivoResumo || `Prioridade ${Math.round(s.pontuacaoPrioridade || 0)}`) +
                 '</small></div>' +
                 '<button type="button" class="mini mini--accent" data-visit-add-route="' +
                 escapeHtml(s.id) +
@@ -4379,80 +4531,154 @@ import {
       }
     }
 
-    const combinados = [
-      ...visitasPlano,
-      ...sugestoes.filter((s) => !visitasPlano.some((v) => v.pacienteId === s.pacienteId)),
-    ];
     if (els.visitStatusFilters) {
-      els.visitStatusFilters.hidden = combinados.length === 0;
+      els.visitStatusFilters.hidden = visitasPlano.length === 0;
       els.visitStatusFilters.querySelectorAll('[data-visit-filter]').forEach((btn) => {
         btn.classList.toggle('is-active', btn.dataset.visitFilter === state.filtroStatusVisitas);
       });
     }
 
     if (els.visitList) {
-      if (!combinados.length) {
+      if (!visitasPlano.length) {
         els.visitList.innerHTML =
-          '<p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes da área para gerar o cronograma diário, semanal ou mensal.</p>';
-        return;
+          '<p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes, prioridades, condições e ordem de planejamento opcional.</p>';
+      } else if (state.filtroStatusVisitas === 'recomendacoes') {
+        els.visitList.innerHTML = '';
+      } else {
+        let listaExibida = [];
+        if (state.filtroStatusVisitas === 'planejadas') {
+          listaExibida = planejadasPendentes;
+        } else if (state.filtroStatusVisitas === 'realizada') {
+          listaExibida = visitasPlano.filter((v) => v.visitado === true || v.status === STATUS_VISITA.REALIZADA);
+        } else if (state.filtroStatusVisitas === 'nao_realizada') {
+          listaExibida = visitasPlano.filter((v) => v.status === STATUS_VISITA.NAO_REALIZADA && !v.visitado);
+        } else {
+          listaExibida = visitasPlano.slice(0, 50);
+        }
+
+        if (!listaExibida.length) {
+          els.visitList.innerHTML =
+            state.filtroStatusVisitas === 'planejadas'
+              ? '<p class="campo-vazio">Nenhuma visita pendente com ordem de planejamento. Aceite recomendações ou busque pacientes.</p>'
+              : '<p class="campo-vazio">Nenhuma visita neste filtro.</p>';
+        } else {
+          els.visitList.innerHTML = listaExibida
+            .map((v, idx) => {
+              const meta = STATUS_VISITA_META[v.status] || STATUS_VISITA_META[STATUS_VISITA.PLANEJADA];
+              const localTxt = v.enderecoDigital || `${Number(v.latitude).toFixed(5)}, ${Number(v.longitude).toFixed(5)}`;
+              const tempo = calcularTempoTranscorrido(v.ultimaVisitaEm);
+              const ultimaTxt = tempo.ultimaVisitaIso
+                ? `${formatarDataPtBr(tempo.ultimaVisitaIso)} (${tempo.rotuloTempo})`
+                : 'Histórico ausente';
+              const isPlanejada = state.filtroStatusVisitas === 'planejadas';
+              const ordemPrefix = v.ordemPlanejamento != null ? `#${v.ordemPlanejamento} · ` : '';
+              return (
+                '<div class="visit-card" data-visit-id="' +
+                escapeHtml(v.id) +
+                '">' +
+                '<div class="visit-card__top">' +
+                '<button type="button" class="visit-card__name" data-visit-focus="' +
+                escapeHtml(v.id) +
+                '">' +
+                escapeHtml(ordemPrefix + v.nome) +
+                '</button>' +
+                '<span class="campo-badge" style="color:' +
+                meta.cor +
+                ';background:' +
+                meta.fundo +
+                ';border-color:' +
+                meta.cor +
+                '">' +
+                escapeHtml(v.visitado ? 'Visitado (SIM)' : rotuloPrioridadeWeb(v.prioridadeCronograma)) +
+                '</span></div>' +
+                '<div class="visit-card__meta">' +
+                (v.idPaciente ? `ID ${escapeHtml(v.idPaciente)} · ` : '') +
+                escapeHtml(localTxt) +
+                ' · Última: ' +
+                escapeHtml(ultimaTxt) +
+                '</div>' +
+                (v.condicao
+                  ? '<div class="visit-card__reasons">Condição: ' + escapeHtml(v.condicao) + '</div>'
+                  : '') +
+                '<div class="visit-card__actions">' +
+                (isPlanejada
+                  ? `<button type="button" class="mini" data-visit-move="up"${idx === 0 ? ' disabled' : ''}>↑</button>` +
+                    `<button type="button" class="mini" data-visit-move="down"${idx === listaExibida.length - 1 ? ' disabled' : ''}>↓</button>` +
+                    '<button type="button" class="mini" data-visit-replace-start="1">Substituir</button>' +
+                    '<button type="button" class="mini" data-visit-plan-remove="1">Remover</button>'
+                  : '') +
+                (!v.visitado && v.ordemPlanejamento == null && !isPlanejada
+                  ? `<button type="button" class="mini" data-visit-plan-add="${escapeHtml(v.id)}">+ Planejar</button>`
+                  : '') +
+                (!v.visitado
+                  ? '<button type="button" class="mini" data-visit-status="realizada">✓ Realizada</button>'
+                  : '<button type="button" class="mini" data-visit-status="planejada">Reabrir</button>') +
+                (v.status !== STATUS_VISITA.NAO_REALIZADA && !v.visitado
+                  ? '<button type="button" class="mini" data-visit-status="nao_realizada">✕ Não realizada</button>'
+                  : '') +
+                '<button type="button" class="mini" data-visit-add-route="' +
+                escapeHtml(v.id) +
+                '">+ Rota</button>' +
+                '</div></div>'
+              );
+            })
+            .join('');
+        }
       }
-      const filtrados =
-        state.filtroStatusVisitas === 'todos'
-          ? combinados
-          : combinados.filter((v) => v.status === state.filtroStatusVisitas);
-      if (!filtrados.length) {
-        els.visitList.innerHTML = '<p class="campo-vazio">Nenhuma visita com este filtro.</p>';
-        return;
+    }
+
+    if (els.visitRecommendationsBox) {
+      const mostrarRecs =
+        visitasPlano.length > 0 &&
+        (state.filtroStatusVisitas === 'recomendacoes' || state.filtroStatusVisitas === 'planejadas');
+      if (!mostrarRecs) {
+        els.visitRecommendationsBox.hidden = true;
+        els.visitRecommendationsBox.innerHTML = '';
+      } else {
+        els.visitRecommendationsBox.hidden = false;
+        const maxCards = state.filtroStatusVisitas === 'recomendacoes' ? 12 : 4;
+        const cards = recomendacoes.slice(0, maxCards);
+        els.visitRecommendationsBox.innerHTML =
+          '<div class="visit-recommend-head">' +
+          `<span>Recomendações de apoio (${recomendacoes.length} de ${recRes.totalElegiveis || 0})</span>` +
+          (recusadosCount > 0
+            ? `<button type="button" class="mini" id="visit-restore-dismissed">Restaurar (${recusadosCount})</button>`
+            : '') +
+          '</div>' +
+          (cards.length === 0
+            ? '<p class="campo-vazio">Sem novas recomendações elegíveis (pacientes já planejados, visitados neste ciclo ou recusados não são re-recomendados).</p>'
+            : cards
+                .map((rec) => {
+                  const acaoPrincipal = substituindoObj
+                    ? `<button type="button" class="mini mini--accent" data-visit-replace-target="${escapeHtml(rec.id)}">⇄ Substituir #${substituindoObj.ordemPlanejamento ?? ''}</button>`
+                    : `<button type="button" class="mini mini--accent" data-visit-rec-accept="${escapeHtml(rec.id)}">✓ Aceitar</button>`;
+                  return (
+                    '<div class="visit-recommend-card">' +
+                    '<div class="visit-card__top">' +
+                    `<button type="button" class="visit-card__name" data-visit-focus="${escapeHtml(rec.id)}">${escapeHtml(rec.nome)}</button>` +
+                    `<span class="campo-badge">${escapeHtml(rec.prioridadeLabel)}</span>` +
+                    '</div>' +
+                    '<div class="visit-card__meta">' +
+                    (rec.idPaciente ? `ID ${escapeHtml(rec.idPaciente)} · ` : '') +
+                    escapeHtml(rec.enderecoDigital || 'Sem Plus Code') +
+                    ' · Última: ' +
+                    escapeHtml(`${rec.ultimaVisitaPtBr} (${rec.rotuloTempo})`) +
+                    '</div>' +
+                    (rec.condicao
+                      ? '<div class="visit-card__reasons">Condição: ' + escapeHtml(rec.condicao) + '</div>'
+                      : '') +
+                    '<div class="visit-card__reasons">' +
+                    escapeHtml(`${rec.rotuloProximidade} · Motivo: ${rec.motivoResumo}`) +
+                    '</div>' +
+                    '<div class="visit-card__actions">' +
+                    acaoPrincipal +
+                    `<button type="button" class="mini" data-visit-rec-dismiss="${escapeHtml(rec.id)}">✕ Recusar</button>` +
+                    `<button type="button" class="mini" data-visit-add-route="${escapeHtml(rec.id)}">+ Rota</button>` +
+                    '</div></div>'
+                  );
+                })
+                .join(''));
       }
-      els.visitList.innerHTML = filtrados
-        .map((v) => {
-          const meta = STATUS_VISITA_META[v.status] || STATUS_VISITA_META[STATUS_VISITA.PLANEJADA];
-          const localTxt = v.enderecoDigital || `${Number(v.latitude).toFixed(5)}, ${Number(v.longitude).toFixed(5)}`;
-          const motivos = Array.isArray(v.motivosPrioridade) && v.motivosPrioridade.length
-            ? '<div class="visit-card__reasons">' + escapeHtml(v.motivosPrioridade.join(' · ')) + '</div>'
-            : '';
-          return (
-            '<div class="visit-card" data-visit-id="' +
-            escapeHtml(v.id) +
-            '">' +
-            '<div class="visit-card__top">' +
-            '<button type="button" class="visit-card__name" data-visit-focus="' +
-            escapeHtml(v.id) +
-            '">' +
-            escapeHtml(v.nome) +
-            '</button>' +
-            '<span class="campo-badge" style="color:' +
-            meta.cor +
-            ';background:' +
-            meta.fundo +
-            ';border-color:' +
-            meta.cor +
-            '">' +
-            escapeHtml(meta.rotulo) +
-            '</span></div>' +
-            '<div class="visit-card__meta">Prioridade ' +
-            Math.round(v.pontuacaoPrioridade || 0) +
-            ' · ' +
-            escapeHtml(localTxt) +
-            '</div>' +
-            motivos +
-            '<div class="visit-card__actions">' +
-            (v.status !== STATUS_VISITA.REALIZADA
-              ? '<button type="button" class="mini" data-visit-status="realizada">✓ Realizada</button>'
-              : '') +
-            (v.status !== STATUS_VISITA.NAO_REALIZADA
-              ? '<button type="button" class="mini" data-visit-status="nao_realizada">✕ Não realizada</button>'
-              : '') +
-            (v.status !== STATUS_VISITA.PLANEJADA
-              ? '<button type="button" class="mini" data-visit-status="planejada">Replanejar</button>'
-              : '') +
-            '<button type="button" class="mini" data-visit-add-route="' +
-            escapeHtml(v.id) +
-            '">+ Rota</button>' +
-            '</div></div>'
-          );
-        })
-        .join('');
     }
   }
 
@@ -4460,14 +4686,23 @@ import {
     state.previewImportacaoPlanilha = { arquivo: nomeArquivo, preview };
     if (els.visitImportArquivo) els.visitImportArquivo.textContent = 'Arquivo: ' + nomeArquivo;
     const regs = preview.registros || [];
-    const dups = preview.duplicadosIgnorados || [];
+    const resumo = preview.resumo || {};
     const errs = preview.erros || [];
     const avisos = preview.avisos || [];
+    const comOrdem = Number.isFinite(Number(resumo.visitasPlanejadas))
+      ? Number(resumo.visitasPlanejadas)
+      : regs.filter((r) => r.ordemPlanejamento != null).length;
+    const jaVisitados = Number.isFinite(Number(resumo.visitadosNaPlanilha))
+      ? Number(resumo.visitadosNaPlanilha)
+      : regs.filter((r) => r.visitado).length;
+    const incons = Number.isFinite(Number(resumo.inconsistencias)) ? Number(resumo.inconsistencias) : 0;
+
     if (els.visitImportStats) {
       els.visitImportStats.innerHTML =
         `<div class="visit-import-stat"><b>${regs.length}</b><span>Válidos</span></div>` +
-        `<div class="visit-import-stat"><b>${dups.length}</b><span>Duplicados</span></div>` +
-        `<div class="visit-import-stat"><b>${errs.length}</b><span>Com erro</span></div>`;
+        `<div class="visit-import-stat"><b>${comOrdem}</b><span>Com ordem</span></div>` +
+        `<div class="visit-import-stat"><b>${jaVisitados}</b><span>Visitados</span></div>` +
+        `<div class="visit-import-stat"><b>${errs.length || incons}</b><span>${errs.length ? 'Erros' : 'Avisos'}</span></div>`;
     }
     if (els.visitImportPreviewLista) {
       if (!regs.length) {
@@ -4478,13 +4713,15 @@ import {
           .map(
             (r) =>
               '<div class="visit-import-row"><b>' +
+              (r.ordemPlanejamento != null ? `#${r.ordemPlanejamento} · ` : '') +
               escapeHtml(r.nome) +
               '</b> · ' +
               escapeHtml(r.prioridadeLabel) +
+              (r.visitado ? ' · <b>Visitado (SIM)</b>' : '') +
               '<br /><small>' +
-              escapeHtml(r.enderecoDigital || `${r.latitude.toFixed(5)}, ${r.longitude.toFixed(5)}`) +
-              ' · ' +
-              escapeHtml(r.frequenciaAlvo) +
+              escapeHtml(r.enderecoDigital || `${Number(r.latitude).toFixed(5)}, ${Number(r.longitude).toFixed(5)}`) +
+              (r.ultimaVisitaEm ? ' · Última: ' + escapeHtml(r.ultimaVisitaEm) : ' · Histórico ausente') +
+              (r.condicao ? ' · ' + escapeHtml(r.condicao) : '') +
               '</small></div>',
           )
           .join('') +
@@ -4516,24 +4753,53 @@ import {
     if (els.visitFileInput) els.visitFileInput.value = '';
   }
 
+  function baixarBytesXlsxWeb(bytes, nomeArquivo) {
+    const blob = new Blob([bytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nomeArquivo;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   if (els.visitTemplateBtn) {
     els.visitTemplateBtn.addEventListener('click', () => {
       try {
-        const bytes = gerarModeloPlanilhaVisitasXlsx();
-        const blob = new Blob([bytes], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'modelo-visitas-siga.xlsx';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        baixarBytesXlsxWeb(gerarModeloPlanilhaVisitasXlsx(), 'modelo-visitas-siga.xlsx');
         mostrarFeedbackVisitas('Modelo modelo-visitas-siga.xlsx baixado.', 'ok');
       } catch (err) {
         mostrarFeedbackVisitas('Falha ao gerar modelo: ' + err.message, 'err');
+      }
+    });
+  }
+
+  if (els.visitExportFullBtn) {
+    els.visitExportFullBtn.addEventListener('click', () => {
+      if (!state.planoVisitas?.pacientes?.length) return;
+      try {
+        const bytes = exportarPlanilhaVisitasXlsx(state.planoVisitas, { apenasNaoVisitados: false });
+        baixarBytesXlsxWeb(bytes, 'visitas-completo-siga.xlsx');
+        mostrarFeedbackVisitas('Planilha completa visitas-completo-siga.xlsx exportada.', 'ok');
+      } catch (err) {
+        mostrarFeedbackVisitas('Falha ao exportar planilha completa: ' + err.message, 'err');
+      }
+    });
+  }
+
+  if (els.visitExportPendingBtn) {
+    els.visitExportPendingBtn.addEventListener('click', () => {
+      if (!state.planoVisitas?.pacientes?.length) return;
+      try {
+        const bytes = exportarPlanilhaVisitasXlsx(state.planoVisitas, { apenasNaoVisitados: true });
+        baixarBytesXlsxWeb(bytes, 'visitas-nao-visitados-siga.xlsx');
+        mostrarFeedbackVisitas('Planilha de pendentes visitas-nao-visitados-siga.xlsx exportada.', 'ok');
+      } catch (err) {
+        mostrarFeedbackVisitas('Falha ao exportar pendentes: ' + err.message, 'err');
       }
     });
   }
@@ -4545,7 +4811,11 @@ import {
       if (!file) return;
       try {
         const buf = await file.arrayBuffer();
-        const preview = importarPlanilhaVisitas(new Uint8Array(buf), { origemArquivo: file.name });
+        const preview = importarPlanilhaVisitas(new Uint8Array(buf), {
+          origemArquivo: file.name,
+          pacientesExistentes: state.planoVisitas?.pacientes || state.pacientesTerritorio,
+          visitasExistentes: state.planoVisitas?.visitas || [],
+        });
         abrirModalImportacaoPlanilha(file.name, preview);
       } catch (err) {
         mostrarFeedbackVisitas('Não foi possível ler a planilha: ' + err.message, 'err');
@@ -4562,25 +4832,138 @@ import {
       if (!item) return;
       const modoEl = document.querySelector('input[name="visit_import_modo"]:checked');
       const substituir = modoEl?.value === 'substituir';
-      const base = substituir ? [] : state.pacientesTerritorio;
-      const mapa = new Map();
-      for (const reg of [...base, ...(item.preview.registros || [])]) {
-        if (reg?.id) mapa.set(reg.id, reg);
-      }
-      state.pacientesTerritorio = [...mapa.values()];
-      const origemCoord = state.lista.pontos[0]?.latitude != null ? state.lista.pontos[0] : null;
-      state.planoVisitas = planejarVisitasPeriodo(state.pacientesTerritorio, {
-        periodo: state.periodoPlanejamento,
-        origemCoord,
-        visitasAnteriores: state.planoVisitas?.visitas || [],
+      const conf = confirmarImportacaoPlanilha(item.preview, {
+        planoExistente: state.planoVisitas,
+        substituirCronograma: substituir,
+        preservarVisitados: true,
+        preservarOrdensPendentes: !substituir,
+        capacidadeVisitas: state.capacidadeVisitas ?? undefined,
+        periodo: { tipo: state.periodoPlanejamento },
       });
+      if (!conf?.ok) {
+        mostrarFeedbackVisitas(conf?.message || 'Falha ao confirmar importação.', 'err');
+        return;
+      }
       fecharModalImportacaoPlanilha();
+      const planejadasPendentes = obterVisitasPlanejadasOrdenadas(conf.plano, { incluirVisitadas: false });
+      await aplicarMudancaPlanoWeb(
+        conf.plano,
+        `${conf.totalPacientes} paciente(s) carregado(s) (${planejadasPendentes.length} na ordem de planejamento).`,
+      );
+    });
+  }
+
+  if (els.visitCapacityInput) {
+    els.visitCapacityInput.addEventListener('input', async () => {
+      const val = String(els.visitCapacityInput.value || '').trim();
+      const n = val ? Number(val) : null;
+      state.capacidadeVisitas = Number.isFinite(n) && n >= 1 ? Math.round(n) : null;
+      if (state.planoVisitas) {
+        await aplicarMudancaPlanoWeb(definirCapacidadePlanejamento(state.planoVisitas, state.capacidadeVisitas));
+      } else {
+        renderizarPlanejamentoVisitasWeb();
+      }
+    });
+  }
+
+  if (els.visitSearchInput) {
+    els.visitSearchInput.addEventListener('input', () => {
+      state.buscaVisitas = els.visitSearchInput.value || '';
       renderizarPlanejamentoVisitasWeb();
-      atualizarResumoSheetWeb();
-      await persistirPlanejamentoWeb();
-      const msg = `${item.preview.registros.length} paciente(s) carregado(s) e ${state.planoVisitas.visitas.length} visita(s) planejada(s).`;
-      mostrarFeedbackVisitas(msg, 'ok');
-      setStatus(msg, 'ok');
+    });
+  }
+
+  if (els.visitReplaceBanner) {
+    els.visitReplaceBanner.addEventListener('click', (ev) => {
+      if (ev.target.closest('#visit-replace-cancel')) {
+        state.substituindoVisitaId = null;
+        renderizarPlanejamentoVisitasWeb();
+      }
+    });
+  }
+
+  if (els.visitSearchResults) {
+    els.visitSearchResults.addEventListener('click', async (ev) => {
+      const replaceBtn = ev.target.closest('[data-visit-replace-target]');
+      if (replaceBtn && state.planoVisitas && state.substituindoVisitaId) {
+        const entrandoId = replaceBtn.dataset.visitReplaceTarget;
+        const saindoId = state.substituindoVisitaId;
+        state.substituindoVisitaId = null;
+        state.buscaVisitas = '';
+        if (els.visitSearchInput) els.visitSearchInput.value = '';
+        await aplicarMudancaPlanoWeb(
+          substituirPacienteNoPlanejamento(state.planoVisitas, saindoId, entrandoId),
+          'Substituição aplicada preservando a ordem da vaga.',
+        );
+        return;
+      }
+      const planBtn = ev.target.closest('[data-visit-plan-add]');
+      if (planBtn && state.planoVisitas) {
+        await aplicarMudancaPlanoWeb(
+          adicionarPacienteAoPlanejamento(state.planoVisitas, planBtn.dataset.visitPlanAdd),
+          'Paciente adicionado à ordem de planejamento.',
+        );
+        return;
+      }
+      const routeBtn = ev.target.closest('[data-visit-add-route]');
+      if (routeBtn && state.planoVisitas) {
+        const v = state.planoVisitas.visitas.find((x) => x.id === routeBtn.dataset.visitAddRoute);
+        if (v) incluirVisitasNoTrajetoWeb([v]);
+      }
+    });
+  }
+
+  if (els.visitRecommendationsBox) {
+    els.visitRecommendationsBox.addEventListener('click', async (ev) => {
+      if (ev.target.closest('#visit-restore-dismissed') && state.planoVisitas) {
+        await aplicarMudancaPlanoWeb(
+          restaurarRecomendacoesRecusadas(state.planoVisitas),
+          'Recomendações recusadas restauradas.',
+        );
+        return;
+      }
+      const focusBtn = ev.target.closest('[data-visit-focus]');
+      if (focusBtn) {
+        const v = (state.planoVisitas?.visitas || []).find((x) => x.id === focusBtn.dataset.visitFocus);
+        if (v?.latitude != null && v?.longitude != null) {
+          if (ehViewportMovel() && appEl?.dataset.sheetState === 'expanded') setSheetState('mid');
+          centralizarNoPontoComInset(v.longitude, v.latitude, 17);
+        }
+        return;
+      }
+      const replaceBtn = ev.target.closest('[data-visit-replace-target]');
+      if (replaceBtn && state.planoVisitas && state.substituindoVisitaId) {
+        const entrandoId = replaceBtn.dataset.visitReplaceTarget;
+        const saindoId = state.substituindoVisitaId;
+        state.substituindoVisitaId = null;
+        state.filtroStatusVisitas = 'planejadas';
+        await aplicarMudancaPlanoWeb(
+          substituirPacienteNoPlanejamento(state.planoVisitas, saindoId, entrandoId),
+          'Substituição aplicada preservando a vaga.',
+        );
+        return;
+      }
+      const acceptBtn = ev.target.closest('[data-visit-rec-accept]');
+      if (acceptBtn && state.planoVisitas) {
+        await aplicarMudancaPlanoWeb(
+          adicionarPacienteAoPlanejamento(state.planoVisitas, acceptBtn.dataset.visitRecAccept),
+          'Recomendação aceita no planejamento.',
+        );
+        return;
+      }
+      const dismissBtn = ev.target.closest('[data-visit-rec-dismiss]');
+      if (dismissBtn && state.planoVisitas) {
+        await aplicarMudancaPlanoWeb(
+          recusarRecomendacao(state.planoVisitas, dismissBtn.dataset.visitRecDismiss),
+          'Recomendação recusada neste ciclo.',
+        );
+        return;
+      }
+      const addRouteBtn = ev.target.closest('[data-visit-add-route]');
+      if (addRouteBtn && state.planoVisitas) {
+        const v = state.planoVisitas.visitas.find((x) => x.id === addRouteBtn.dataset.visitAddRoute);
+        if (v) incluirVisitasNoTrajetoWeb([v]);
+      }
     });
   }
 
@@ -4588,40 +4971,28 @@ import {
     radio.addEventListener('change', async () => {
       if (!radio.checked) return;
       state.periodoPlanejamento = normalizarPeriodoPlanejamento(radio.value);
-      if (state.pacientesTerritorio.length) {
-        state.planoVisitas = planejarVisitasPeriodo(state.pacientesTerritorio, {
-          periodo: state.periodoPlanejamento,
-          origemCoord: state.lista.pontos[0]?.latitude != null ? state.lista.pontos[0] : null,
-          visitasAnteriores: state.planoVisitas?.visitas || [],
+      if (state.planoVisitas) {
+        await aplicarMudancaPlanoWeb({
+          ...state.planoVisitas,
+          periodo: criarPeriodoPlanejamento({ tipo: state.periodoPlanejamento }),
+          atualizadoEm: new Date().toISOString(),
         });
       }
-      renderizarPlanejamentoVisitasWeb();
-      atualizarResumoSheetWeb();
-      await persistirPlanejamentoWeb();
     });
   });
 
   if (els.visitPlanBtn) {
-    els.visitPlanBtn.addEventListener('click', async () => {
-      if (!state.pacientesTerritorio.length) return;
-      state.planoVisitas = planejarVisitasPeriodo(state.pacientesTerritorio, {
-        periodo: state.periodoPlanejamento,
-        origemCoord: state.lista.pontos[0]?.latitude != null ? state.lista.pontos[0] : null,
-        visitasAnteriores: state.planoVisitas?.visitas || [],
-      });
+    els.visitPlanBtn.addEventListener('click', () => {
+      if (!state.planoVisitas) return;
       renderizarPlanejamentoVisitasWeb();
-      atualizarResumoSheetWeb();
-      await persistirPlanejamentoWeb();
-      mostrarFeedbackVisitas(`Planejamento atualizado com ${state.planoVisitas.visitas.length} visita(s).`, 'ok');
+      mostrarFeedbackVisitas('Recomendações e proximidade atualizadas.', 'ok');
     });
   }
 
   if (els.visitApplyRouteBtn) {
     els.visitApplyRouteBtn.addEventListener('click', () => {
-      const pendentes = (state.planoVisitas?.visitas || []).filter(
-        (v) => v.status === STATUS_VISITA.PLANEJADA,
-      );
-      incluirVisitasNoTrajetoWeb(pendentes);
+      const pendentesOrdenadas = obterVisitasPlanejadasOrdenadas(state.planoVisitas, { incluirVisitadas: false });
+      incluirVisitasNoTrajetoWeb(pendentesOrdenadas);
     });
   }
 
@@ -4629,7 +5000,7 @@ import {
     els.visitStatusFilters.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-visit-filter]');
       if (!btn) return;
-      state.filtroStatusVisitas = btn.dataset.visitFilter || 'todos';
+      state.filtroStatusVisitas = btn.dataset.visitFilter || 'planejadas';
       renderizarPlanejamentoVisitasWeb();
     });
   }
@@ -4663,28 +5034,49 @@ import {
         if (v) incluirVisitasNoTrajetoWeb([v]);
         return;
       }
-      const statusBtn = ev.target.closest('[data-visit-status]');
       const card = ev.target.closest('[data-visit-id]');
-      if (statusBtn && card && state.planoVisitas) {
-        const id = card.dataset.visitId;
-        const novo = normalizarStatusVisita(statusBtn.dataset.visitStatus);
-        state.planoVisitas = {
-          ...state.planoVisitas,
-          visitas: state.planoVisitas.visitas.map((v) =>
-            v.id === id ? { ...v, status: novo, atualizadoEm: new Date().toISOString() } : v,
-          ),
-        };
-        if (novo === STATUS_VISITA.REALIZADA) {
-          const alvo = state.planoVisitas.visitas.find((v) => v.id === id);
-          if (alvo) {
-            state.pacientesTerritorio = state.pacientesTerritorio.map((p) =>
-              p.id === alvo.pacienteId ? { ...p, ultimaVisitaEm: new Date().toISOString() } : p,
-            );
-          }
-        }
+      if (!card || !state.planoVisitas) return;
+      const id = card.dataset.visitId;
+
+      const moveBtn = ev.target.closest('[data-visit-move]');
+      if (moveBtn) {
+        await aplicarMudancaPlanoWeb(
+          reordenarPacienteNoPlanejamento(state.planoVisitas, id, moveBtn.dataset.visitMove),
+        );
+        return;
+      }
+      if (ev.target.closest('[data-visit-replace-start]')) {
+        state.substituindoVisitaId = id;
+        state.filtroStatusVisitas = 'recomendacoes';
         renderizarPlanejamentoVisitasWeb();
-        atualizarResumoSheetWeb();
-        await persistirPlanejamentoWeb();
+        return;
+      }
+      if (ev.target.closest('[data-visit-plan-remove]')) {
+        await aplicarMudancaPlanoWeb(
+          removerPacienteDoPlanejamento(state.planoVisitas, id),
+          'Paciente removido da ordem (mantido na base territorial).',
+        );
+        return;
+      }
+      const planAddBtn = ev.target.closest('[data-visit-plan-add]');
+      if (planAddBtn) {
+        await aplicarMudancaPlanoWeb(
+          adicionarPacienteAoPlanejamento(state.planoVisitas, planAddBtn.dataset.visitPlanAdd),
+          'Paciente adicionado ao planejamento.',
+        );
+        return;
+      }
+      const statusBtn = ev.target.closest('[data-visit-status]');
+      if (statusBtn) {
+        const novo = normalizarStatusVisita(statusBtn.dataset.visitStatus);
+        const novoPlano = atualizarStatusVisita(state.planoVisitas, id, novo);
+        const msg =
+          novo === STATUS_VISITA.REALIZADA
+            ? 'Visita marcada como realizada (visitado=SIM e última visita atualizada).'
+            : novo === STATUS_VISITA.NAO_REALIZADA
+              ? 'Visita marcada como não realizada (mantida pendente).'
+              : 'Status reaberto para pendente.';
+        await aplicarMudancaPlanoWeb(novoPlano, msg);
       }
     });
   }
@@ -4693,6 +5085,11 @@ import {
     els.visitClearBtn.addEventListener('click', async () => {
       state.pacientesTerritorio = [];
       state.planoVisitas = null;
+      state.capacidadeVisitas = null;
+      state.substituindoVisitaId = null;
+      state.buscaVisitas = '';
+      if (els.visitCapacityInput) els.visitCapacityInput.value = '';
+      if (els.visitSearchInput) els.visitSearchInput.value = '';
       renderizarPlanejamentoVisitasWeb();
       atualizarResumoSheetWeb();
       mostrarFeedbackVisitas('Planejamento local de visitas removido.', 'ok');

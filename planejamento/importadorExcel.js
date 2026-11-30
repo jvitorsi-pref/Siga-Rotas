@@ -17,10 +17,14 @@ import {
   chaveDeduplicacaoPaciente,
   criarPeriodoPlanejamento,
   criarPlanoVisitasVazio,
+  formatarDataIsoDia,
+  normalizarCapacidadeVisitas,
   normalizarPrioridadeCronograma,
   normalizarStatusVisita,
   normalizarTextoChave,
   parseDataFlexivel,
+  parseOrdemPlanejamento,
+  parseVisitadoPlanilha,
 } from './modeloVisitas.js';
 import { parseXlsxBuffer } from './xlsxCodec.js';
 
@@ -85,6 +89,32 @@ export const DICIONARIO_COLUNAS_PLANILHA = Object.freeze({
     'ordem_prioridade',
     'urgencia_agenda',
   ],
+  condicao: [
+    'condicao',
+    'condicoes',
+    'condicao_clinica',
+    'condicao_informada',
+    'condicao_saude',
+    'situacao_clinica',
+    'acompanhamento',
+    'grupo',
+  ],
+  ordemPlanejamento: [
+    'ordem_planejamento',
+    'ordem_visita',
+    'ordem',
+    'posicao_planejamento',
+    'posicao',
+    'sequencia',
+    'seq',
+  ],
+  visitado: [
+    'visitado',
+    'visita_realizada',
+    'realizada',
+    'concluida',
+    'atendido',
+  ],
   planejada: [
     'planejada',
     'no_cronograma',
@@ -98,9 +128,6 @@ export const DICIONARIO_COLUNAS_PLANILHA = Object.freeze({
     'observacao',
     'notas',
     'obs',
-    'acompanhamento',
-    'condicao_informada',
-    'grupo',
   ],
 });
 
@@ -117,18 +144,26 @@ function chaveCabecalho(header) {
 export function mapearCabecalhosPlanilha(headers = []) {
   const mapa = {};
   const colunasOriginais = {};
+  const colunasExtras = [];
   for (const h of headers) {
     const norm = chaveCabecalho(h);
     if (!norm) continue;
+    let reconhecido = false;
     for (const [campo, aliases] of Object.entries(DICIONARIO_COLUNAS_PLANILHA)) {
-      if (mapa[campo]) continue;
       if (aliases.includes(norm)) {
-        mapa[campo] = h;
-        colunasOriginais[campo] = h;
+        if (!mapa[campo]) {
+          mapa[campo] = h;
+          colunasOriginais[campo] = h;
+        }
+        reconhecido = true;
+        break;
       }
     }
+    if (!reconhecido) {
+      colunasExtras.push(h);
+    }
   }
-  return { mapa, colunasOriginais };
+  return { mapa, colunasOriginais, colunasExtras };
 }
 
 function parseNumeroCoord(raw) {
@@ -308,7 +343,7 @@ export function prepararImportacaoPlanilha({
     };
   }
 
-  const { mapa, colunasOriginais } = mapearCabecalhosPlanilha(aba.headers);
+  const { mapa, colunasOriginais, colunasExtras } = mapearCabecalhosPlanilha(aba.headers);
   const errosEstruturais = [];
   if (!mapa.nome && !mapa.idPaciente) {
     errosEstruturais.push(
@@ -346,16 +381,24 @@ export function prepararImportacaoPlanilha({
     if (v.chaveDeduplicacao) visitasPorChave.set(v.chaveDeduplicacao, v);
   }
 
+  const hojeIso = formatarDataIsoDia(new Date(agora)) || '2026-11-16';
   const periodoNorm = criarPeriodoPlanejamento(periodo || {}, agora);
   const vistosNaPlanilha = new Map();
+  const ordensUsadas = new Map();
   const itensValidados = [];
   const erros = [];
   const avisos = [];
+  const inconsistencias = [];
+  const temColOrdem = Boolean(mapa.ordemPlanejamento);
+  const temColPlanejada = Boolean(mapa.planejada);
+  const temColVisitado = Boolean(mapa.visitado);
+  let proxOrdemLegado = 1;
   let duplicadasNaPlanilha = 0;
   let atualizacoesExistentes = 0;
   let novosPacientes = 0;
   let visitasPlanejadas = 0;
   let baseTerritorial = 0;
+  let visitadosNaPlanilha = 0;
 
   for (const row of aba.rows) {
     const v = row.values || {};
@@ -378,6 +421,12 @@ export function prepararImportacaoPlanilha({
         mensagem: `Linha ${row.rowNumber}: informe o nome ou identificador do paciente.`,
       });
       continue;
+    }
+
+    if (mapa.idPaciente && !idPacRaw) {
+      const msgId = `Linha ${row.rowNumber} (${nome}): coluna id_paciente vazia; deduplicação usará nome + localização.`;
+      avisos.push(msgId);
+      inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'id_ausente', mensagem: msgId });
     }
 
     const loc = resolverLocalizacaoLinha({
@@ -409,9 +458,9 @@ export function prepararImportacaoPlanilha({
     const ultimaVisitaRaw = mapa.ultimaVisitaEm ? v[mapa.ultimaVisitaEm] : null;
     let ultimaVisitaEm = parseDataFlexivel(ultimaVisitaRaw);
     if (ultimaVisitaRaw != null && String(ultimaVisitaRaw).trim() !== '' && !ultimaVisitaEm) {
-      avisos.push(
-        `Linha ${row.rowNumber} (${nome}): ultima_visita "${ultimaVisitaRaw}" não reconhecida e mantida em aberto.`,
-      );
+      const msgData = `Linha ${row.rowNumber} (${nome}): ultima_visita "${ultimaVisitaRaw}" não reconhecida; tratada como histórico ausente.`;
+      avisos.push(msgData);
+      inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'ultima_visita_invalida', mensagem: msgData });
     }
     if (!ultimaVisitaEm && mapa.diasSemVisita && v[mapa.diasSemVisita] != null) {
       const diasNum = Number(String(v[mapa.diasSemVisita]).replace(',', '.'));
@@ -420,18 +469,81 @@ export function prepararImportacaoPlanilha({
         ultimaVisitaEm = dt.toISOString().slice(0, 10);
       }
     }
+    if (ultimaVisitaEm && ultimaVisitaEm > hojeIso) {
+      const msgFutura = `Linha ${row.rowNumber} (${nome}): ultima_visita (${ultimaVisitaEm}) é posterior à data atual (${hojeIso}).`;
+      avisos.push(msgFutura);
+      inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'ultima_visita_futura', mensagem: msgFutura });
+    }
 
-    const planejada = parseBooleanoPlanejada(
-      mapa.planejada ? v[mapa.planejada] : null,
-      Boolean(dataPrevista),
-    );
-    const status = normalizarStatusVisita(
+    let ordemPlanejamento = null;
+    let planejada = false;
+    if (temColOrdem) {
+      const ordemRes = parseOrdemPlanejamento(v[mapa.ordemPlanejamento]);
+      if (!ordemRes.ok) {
+        const msgOrd = `Linha ${row.rowNumber} (${nome}): ordem_planejamento inválida ("${ordemRes.raw}"); mantida sem ordem para revisão do ACS.`;
+        avisos.push(msgOrd);
+        inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'ordem_invalida', mensagem: msgOrd });
+      } else if (ordemRes.ordem != null) {
+        ordemPlanejamento = ordemRes.ordem;
+        planejada = true;
+      }
+    } else if (temColPlanejada) {
+      planejada = parseBooleanoPlanejada(v[mapa.planejada]);
+      if (planejada) {
+        ordemPlanejamento = proxOrdemLegado++;
+      }
+    }
+
+    let visitado = false;
+    if (temColVisitado) {
+      const visRes = parseVisitadoPlanilha(v[mapa.visitado]);
+      if (!visRes.ok) {
+        const msgVis = `Linha ${row.rowNumber} (${nome}): valor inválido em visitado ("${visRes.raw}"); considerado NÃO.`;
+        avisos.push(msgVis);
+        inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'visitado_invalido', mensagem: msgVis });
+      }
+      visitado = visRes.visitado;
+    }
+
+    let status = normalizarStatusVisita(
       mapa.status ? v[mapa.status] : '',
       { planejada },
     );
+    if (visitado || status === STATUS_VISITA.REALIZADA) {
+      visitado = true;
+      status = STATUS_VISITA.REALIZADA;
+    }
+
+    if (ordemPlanejamento != null) {
+      if (ordensUsadas.has(ordemPlanejamento)) {
+        const anteriorOrd = ordensUsadas.get(ordemPlanejamento);
+        const msgDupOrd = `Linha ${row.rowNumber} (${nome}): ordem_planejamento ${ordemPlanejamento} duplicada com a linha ${anteriorOrd.rowNumber} (${anteriorOrd.nome}).`;
+        avisos.push(msgDupOrd);
+        inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'ordem_duplicada', mensagem: msgDupOrd });
+      } else {
+        ordensUsadas.set(ordemPlanejamento, { rowNumber: row.rowNumber, nome });
+      }
+    }
+
+    if (visitado && ordemPlanejamento != null) {
+      const msgVisOrd = `Linha ${row.rowNumber} (${nome}): visitado=SIM com ordem_planejamento=${ordemPlanejamento}; preservado como visitado sem re-recomendar no ciclo.`;
+      avisos.push(msgVisOrd);
+      inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'visitado_com_ordem', mensagem: msgVisOrd });
+    }
+
     const prioridadeCronograma = normalizarPrioridadeCronograma(
       mapa.prioridadeCronograma ? v[mapa.prioridadeCronograma] : '',
     );
+    const condicao = mapa.condicao ? String(v[mapa.condicao] ?? '').trim() : '';
+    const observacoes = mapa.observacoes ? String(v[mapa.observacoes] ?? '').trim() : '';
+
+    const extras = {};
+    for (const colExtra of colunasExtras) {
+      const brutoExtra = v[colExtra];
+      if (brutoExtra != null && String(brutoExtra).trim() !== '') {
+        extras[colExtra] = brutoExtra;
+      }
+    }
 
     const pacienteTemp = {
       idPaciente: idPacRaw || null,
@@ -446,12 +558,23 @@ export function prepararImportacaoPlanilha({
     if (vistosNaPlanilha.has(chaveDedup)) {
       duplicadasNaPlanilha++;
       const anterior = vistosNaPlanilha.get(chaveDedup);
-      avisos.push(
-        `Linha ${row.rowNumber} (${nome}): registro duplicado na planilha (mesma chave da linha ${anterior.rowNumber}); mesclado na pré-visualização.`,
-      );
-      if (planejada && !anterior.planejada) anterior.planejada = true;
+      const msgDup = `Linha ${row.rowNumber} (${nome}): registro duplicado na planilha (mesma chave da linha ${anterior.rowNumber}); mesclado na pré-visualização.`;
+      avisos.push(msgDup);
+      inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'registro_duplicado', mensagem: msgDup });
+      if (ordemPlanejamento != null && anterior.ordemPlanejamento == null) {
+        anterior.ordemPlanejamento = ordemPlanejamento;
+        anterior.planejada = true;
+      }
+      if (visitado && !anterior.visitado) {
+        anterior.visitado = true;
+        anterior.status = STATUS_VISITA.REALIZADA;
+      }
       if (dataPrevista && !anterior.dataPrevista) anterior.dataPrevista = dataPrevista;
-      if (ultimaVisitaEm && !anterior.ultimaVisitaEm) anterior.ultimaVisitaEm = ultimaVisitaEm;
+      if (ultimaVisitaEm && (!anterior.ultimaVisitaEm || ultimaVisitaEm > anterior.ultimaVisitaEm)) {
+        anterior.ultimaVisitaEm = ultimaVisitaEm;
+      }
+      if (condicao && !anterior.condicao) anterior.condicao = condicao;
+      if (observacoes && !anterior.observacoes) anterior.observacoes = observacoes;
       continue;
     }
 
@@ -459,8 +582,9 @@ export function prepararImportacaoPlanilha({
     if (jaExiste) atualizacoesExistentes++;
     else novosPacientes++;
 
-    if (planejada) visitasPlanejadas++;
-    else baseTerritorial++;
+    if (visitado) visitadosNaPlanilha++;
+    if (ordemPlanejamento != null && !visitado) visitasPlanejadas++;
+    else if (!visitado) baseTerritorial++;
 
     const item = {
       rowNumber: row.rowNumber,
@@ -477,9 +601,13 @@ export function prepararImportacaoPlanilha({
       dataPrevista: dataPrevista || null,
       ultimaVisitaEm: ultimaVisitaEm || null,
       prioridadeCronograma,
-      planejada,
+      condicao,
+      ordemPlanejamento,
+      planejada: Boolean(ordemPlanejamento != null),
+      visitado,
       status,
-      observacoes: mapa.observacoes ? String(v[mapa.observacoes] ?? '').trim() : '',
+      observacoes,
+      extras,
       acaoNaConfirmacao: jaExiste ? 'atualizar' : 'criar',
       avisos: loc.avisos,
     };
@@ -495,37 +623,53 @@ export function prepararImportacaoPlanilha({
     reason: itensValidados.length > 0 ? null : 'NENHUMA_LINHA_VALIDA',
     message:
       itensValidados.length > 0
-        ? `Pré-visualização pronta: ${itensValidados.length} registro(s) válido(s)${erros.length ? ` e ${erros.length} com erro` : ''}.`
+        ? `Pré-visualização pronta: ${itensValidados.length} registro(s) válido(s), ${visitasPlanejadas} planejado(s)${erros.length ? `, ${erros.length} com erro` : ''}.`
         : 'Nenhuma linha válida encontrada na planilha. Revise os erros apontados.',
     sheetName: aba.name,
     sheetsDisponiveis: parsed.sheets.map((s) => s.name),
     colunasReconhecidas: colunasOriginais,
+    colunasExtras,
+    temColunaOrdem: temColOrdem,
+    temColunaVisitado: temColVisitado,
     periodo: periodoNorm,
     resumo: {
       totalLinhasLidas: aba.rows.length,
       validas: itensValidados.length,
       comErro: erros.length,
+      inconsistencias: inconsistencias.length,
       duplicadasNaPlanilha,
       atualizacoesExistentes,
       novosPacientes,
       visitasPlanejadas,
       baseTerritorial,
+      visitadosNaPlanilha,
     },
     itensValidados,
     erros,
     avisos,
+    inconsistencias,
   };
+}
+
+function escolherDataMaisRecente(a, b) {
+  const isoA = formatarDataIsoDia(a);
+  const isoB = formatarDataIsoDia(b);
+  if (isoA && isoB) return isoA >= isoB ? isoA : isoB;
+  return isoA || isoB || null;
 }
 
 /**
  * Efetiva a importação previamente validada para o plano de visitas do ACS,
- * evitando duplicidades e preservando histórico de visitas já concluídas.
+ * evitando duplicidades e preservando histórico de visitas, ordens pendentes e campos extras.
  */
 export function confirmarImportacaoPlanilha(
   preview,
   {
     planoExistente = null,
     substituirCronograma = false,
+    preservarVisitados = true,
+    preservarOrdensPendentes = true,
+    capacidadeVisitas = undefined,
     periodo = null,
     agora = Date.now(),
   } = {},
@@ -547,13 +691,22 @@ export function confirmarImportacaoPlanilha(
         visitas: Array.isArray(planoExistente.visitas)
           ? planoExistente.visitas.map((v) => ({ ...v }))
           : [],
+        recusadosIds: Array.isArray(planoExistente.recusadosIds)
+          ? [...planoExistente.recusadosIds]
+          : [],
       }
     : criarPlanoVisitasVazio(periodo || preview.periodo, agora);
 
   if (periodo) {
     base.periodo = criarPeriodoPlanejamento(periodo, agora);
-  } else if (preview.periodo) {
+  } else if (!planoExistente && preview.periodo) {
     base.periodo = criarPeriodoPlanejamento(preview.periodo, agora);
+  }
+
+  if (capacidadeVisitas !== undefined) {
+    base.capacidadeVisitas = normalizarCapacidadeVisitas(capacidadeVisitas);
+  } else if (base.capacidadeVisitas === undefined) {
+    base.capacidadeVisitas = null;
   }
 
   const agoraIso = new Date(agora).toISOString();
@@ -564,7 +717,10 @@ export function confirmarImportacaoPlanilha(
     ]),
   );
   const visitasMap = new Map(
-    (substituirCronograma ? [] : base.visitas).map((v) => [v.chaveDeduplicacao, v]),
+    (substituirCronograma ? [] : base.visitas).map((v) => [
+      v.chaveDeduplicacao || chaveDeduplicacaoPaciente(v),
+      v,
+    ]),
   );
 
   let criados = 0;
@@ -574,7 +730,46 @@ export function confirmarImportacaoPlanilha(
     const item = preview.itensValidados[i];
     const chave = item.chaveDeduplicacao;
     const pacAnt = pacientesMap.get(chave);
-    const pacienteId = pacAnt?.id || `pac_${chave.replace(/[^a-z0-9]/gi, '_').slice(0, 24)}_${(i + 1).toString(36)}`;
+    const visAnt = visitasMap.get(chave);
+    const pacienteId = pacAnt?.id || visAnt?.pacienteId || `pac_${chave.replace(/[^a-z0-9]/gi, '_').slice(0, 24)}_${(i + 1).toString(36)}`;
+
+    const jaVisitadoLocal = Boolean(
+      !substituirCronograma &&
+      preservarVisitados &&
+      visAnt &&
+      (visAnt.visitado === true || visAnt.status === STATUS_VISITA.REALIZADA),
+    );
+    const visitadoFinal = Boolean(item.visitado === true || jaVisitadoLocal);
+    const statusFinal = visitadoFinal
+      ? STATUS_VISITA.REALIZADA
+      : !substituirCronograma &&
+          visAnt?.status === STATUS_VISITA.NAO_REALIZADA &&
+          item.status === STATUS_VISITA.PLANEJADA
+        ? STATUS_VISITA.NAO_REALIZADA
+        : item.status;
+
+    let ordemFinal = null;
+    if (item.ordemPlanejamento != null) {
+      ordemFinal = item.ordemPlanejamento;
+    } else if (
+      !substituirCronograma &&
+      preservarOrdensPendentes &&
+      !visitadoFinal &&
+      visAnt?.ordemPlanejamento != null
+    ) {
+      ordemFinal = visAnt.ordemPlanejamento;
+    }
+
+    const ultimaVisitaFinal = visitadoFinal
+      ? escolherDataMaisRecente(item.ultimaVisitaEm, visAnt?.ultimaVisitaEm || pacAnt?.ultimaVisitaEm)
+      : item.ultimaVisitaEm || visAnt?.ultimaVisitaEm || pacAnt?.ultimaVisitaEm || null;
+
+    const condicaoFinal = item.condicao !== '' ? item.condicao : (visAnt?.condicao || pacAnt?.condicao || '');
+    const extrasFinal = {
+      ...(pacAnt?.extras || {}),
+      ...(visAnt?.extras || {}),
+      ...(item.extras || {}),
+    };
 
     const pacienteObj = {
       id: pacienteId,
@@ -587,18 +782,16 @@ export function confirmarImportacaoPlanilha(
       longitude: item.longitude,
       enderecoTexto: item.enderecoTexto || pacAnt?.enderecoTexto || '',
       microarea: item.microarea || pacAnt?.microarea || '',
-      ultimaVisitaEm: item.ultimaVisitaEm || pacAnt?.ultimaVisitaEm || null,
+      prioridadeCronograma: item.prioridadeCronograma,
+      condicao: condicaoFinal,
+      ordemPlanejamento: ordemFinal,
+      visitado: visitadoFinal,
+      ultimaVisitaEm: ultimaVisitaFinal,
       observacoes: item.observacoes || pacAnt?.observacoes || '',
+      extras: extrasFinal,
       atualizadoEm: agoraIso,
     };
     pacientesMap.set(chave, pacienteObj);
-
-    const visAnt = visitasMap.get(chave);
-    const preservarConcluida =
-      !substituirCronograma &&
-      visAnt &&
-      (visAnt.status === STATUS_VISITA.REALIZADA || visAnt.status === STATUS_VISITA.NAO_REALIZADA) &&
-      item.status === STATUS_VISITA.PLANEJADA;
 
     const visitaObj = {
       id: visAnt?.id || `vis_${agora.toString(36)}_${(i + 1).toString(36)}`,
@@ -613,14 +806,19 @@ export function confirmarImportacaoPlanilha(
       enderecoTexto: pacienteObj.enderecoTexto,
       microarea: pacienteObj.microarea,
       dataPrevista: item.dataPrevista ?? visAnt?.dataPrevista ?? null,
-      ultimaVisitaEm: pacienteObj.ultimaVisitaEm,
+      ultimaVisitaEm: ultimaVisitaFinal,
+      ultimaVisitaEmAnterior: visAnt?.ultimaVisitaEmAnterior ?? null,
       prioridadeCronograma: item.prioridadeCronograma,
-      planejada: item.planejada,
-      status: preservarConcluida ? visAnt.status : item.status,
+      condicao: condicaoFinal,
+      ordemPlanejamento: ordemFinal,
+      planejada: Boolean(ordemFinal != null),
+      visitado: visitadoFinal,
+      status: statusFinal,
       observacoes: item.observacoes || visAnt?.observacoes || '',
+      extras: extrasFinal,
       origem: visAnt?.origem || 'excel',
       atualizadoEm: agoraIso,
-      concluidaEm: preservarConcluida ? visAnt.concluidaEm : null,
+      concluidaEm: visitadoFinal ? (visAnt?.concluidaEm || agoraIso) : null,
     };
     visitasMap.set(chave, visitaObj);
 
@@ -637,6 +835,7 @@ export function confirmarImportacaoPlanilha(
     criados,
     atualizados,
     errosIgnorados: preview.resumo?.comErro || 0,
+    inconsistencias: preview.resumo?.inconsistencias || 0,
   };
 
   return {
@@ -660,8 +859,10 @@ export function importarPlanilhaVisitas(bytes, opcoes = {}) {
     ...item,
     id: item.idPaciente || item.chaveDeduplicacao || `pac-${idx + 1}`,
     prioridadeLabel: rotuloPrio(item.prioridadeCronograma),
-    frequenciaAlvo: item.planejada ? 'No cronograma' : 'Base territorial',
-    condicao: item.observacoes || '',
+    frequenciaAlvo: item.ordemPlanejamento != null
+      ? `Planejada (#${item.ordemPlanejamento})`
+      : 'Disponível p/ recomendações',
+    condicao: item.condicao || item.observacoes || '',
   }));
   const avisos = Array.isArray(prep.avisos)
     ? prep.avisos.map((a) => (typeof a === 'string' ? { linha: '-', mensagem: a } : { linha: a.linha ?? '-', mensagem: a.mensagem || String(a) }))

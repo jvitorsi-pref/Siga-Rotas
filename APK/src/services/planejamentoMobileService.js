@@ -3,21 +3,48 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  exportarModeloPlanilhaMobileCore,
-  selecionarELerPlanilhaMobileCore,
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
   carregarEstadoPlanejamentoMobile,
-  salvarEstadoPlanejamentoMobile,
+  confirmarImportacaoPlanilha,
+  definirCapacidadePlanejamento,
+  exportarModeloPlanilhaMobileCore,
+  exportarPlanilhaVisitasMobileCore,
   limparEstadoPlanejamentoMobile,
-  planejarVisitasPeriodo,
-  sugerirVisitasProximasAoTrajeto,
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
+  obterVisitasPlanejadasOrdenadas,
+  pesquisarPacientesPlanejamento,
+  planejarVisitasPeriodo,
+  prepararImportacaoPlanilha,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  salvarEstadoPlanejamentoMobile,
+  selecionarELerPlanilhaMobileCore,
+  substituirPacienteNoPlanejamento,
+  sugerirVisitasProximasAoTrajeto,
   PERIODOS_PLANEJAMENTO,
   STATUS_VISITA,
 } from './planejamentoMobileServiceCore.js';
 
 export {
+  adicionarPacienteAoPlanejamento,
+  atualizarStatusVisita,
+  confirmarImportacaoPlanilha,
+  definirCapacidadePlanejamento,
+  obterVisitasPlanejadasOrdenadas,
+  pesquisarPacientesPlanejamento,
   planejarVisitasPeriodo,
+  prepararImportacaoPlanilha,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  substituirPacienteNoPlanejamento,
   sugerirVisitasProximasAoTrajeto,
   normalizarPeriodoPlanejamento,
   normalizarStatusVisita,
@@ -27,6 +54,13 @@ export {
 
 export function exportarModeloPlanilhaMobile(opcoes = {}) {
   return exportarModeloPlanilhaMobileCore({
+    ...opcoes,
+    fileSystem: opcoes.fileSystem ?? FileSystem,
+  });
+}
+
+export function exportarPlanilhaVisitasMobile(opcoes = {}) {
+  return exportarPlanilhaVisitasMobileCore({
     ...opcoes,
     fileSystem: opcoes.fileSystem ?? FileSystem,
   });

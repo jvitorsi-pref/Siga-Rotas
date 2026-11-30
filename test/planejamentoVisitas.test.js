@@ -9,6 +9,7 @@ import {
   parseDataFlexivel,
 } from '../planejamento/modeloVisitas.js';
 import {
+  exportarPlanilhaVisitasXlsx,
   gerarModeloXlsxBuffer,
   parseXlsxBuffer,
 } from '../planejamento/xlsxCodec.js';
@@ -17,12 +18,23 @@ import {
   prepararImportacaoPlanilha,
 } from '../planejamento/importadorExcel.js';
 import {
+  adicionarPacienteAoPlanejamento,
   atualizarStatusVisita,
   converterVisitaParaPontoTrajeto,
   criarMotorPrioridadeVisitas,
+  definirCapacidadePlanejamento,
+  obterVisitasPlanejadasOrdenadas,
   organizarCronogramaVisitas,
+  pesquisarPacientesPlanejamento,
   precomputarProximidades,
+  recomendarVisitasParaPlanejamento,
+  recusarRecomendacao,
+  removerPacienteDoPlanejamento,
+  reordenarPacienteNoPlanejamento,
+  restaurarRecomendacoesRecusadas,
+  substituirPacienteNoPlanejamento,
   sugerirVisitasOportunisticas,
+  sugerirVisitasProximasAoTrajeto,
 } from '../planejamento/planejamentoVisitas.js';
 
 import * as modeloApk from '../APK/src/planejamento/modeloVisitas.js';
@@ -369,3 +381,238 @@ test('SQLite real persiste plano de visitas + pacientes e servidor serve /planej
     assert.equal(resp.status, 200, `/planejamento/${mod} deve estar acessível`);
   }
 });
+
+test('Esquema evoluído (ordem_planejamento, visitado, condicao), validação de inconsistências e planejamento manual sem sobrescrita', () => {
+  const plus1 = CodificarCurto(-23.6639, -46.5318);
+  const plus2 = CodificarCurto(-23.6641, -46.5315);
+  const plus3 = CodificarCurto(-23.6643, -46.5312);
+  const plus4 = CodificarCurto(-23.6646, -46.5309);
+  const plus5 = CodificarCurto(-23.6648, -46.5306);
+
+  const bytes = criarXlsxSimplesTeste([
+    ['id_paciente', 'nome_paciente', 'endereco_digital', 'prioridade', 'ultima_visita', 'condicao', 'ordem_planejamento', 'visitado', 'microarea_extra'],
+    ['E-1', 'Paciente Ordem 2', plus1, 'baixa', '2026-10-01', 'Rotina', '2', 'NÃO', 'EQ-A'],
+    ['E-2', 'Paciente Ordem 1', plus2, 'media', '', 'Acamado', '1', 'NÃO', 'EQ-A'],
+    ['E-3', 'Paciente Ordem Invalida', plus3, 'alta', '2026-09-01', 'Gestante alto risco', 'abc', 'NÃO', 'EQ-B'],
+    ['E-4', 'Paciente Visitado SIM', plus4, 'alta', '2026-11-10', 'Puerpério', '', 'SIM', 'EQ-B'],
+    ['E-5', 'Paciente Disponivel Proximo', plus5, 'baixa', '2026-11-12', '', '', 'NÃO', 'EQ-A'],
+  ]);
+
+  const agora = Date.UTC(2026, 10, 16, 12, 0, 0);
+  const preview = prepararImportacaoPlanilha({ bytes, agora });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.resumo.validas, 5);
+  assert.equal(preview.resumo.visitasPlanejadas, 2);
+  assert.equal(preview.resumo.visitadosNaPlanilha, 1);
+  assert.ok(preview.inconsistencias.some((i) => i.tipo === 'ordem_invalida'));
+  assert.deepEqual(preview.colunasExtras, ['microarea_extra']);
+
+  const { plano } = confirmarImportacaoPlanilha(preview, { agora });
+  const planejados = obterVisitasPlanejadasOrdenadas(plano);
+  // Ordem manual do ACS (1 depois 2) é respeitada estritamente mesmo que ordem 2 tenha prioridade diferente
+  assert.deepEqual(planejados.map((v) => v.idPaciente), ['E-2', 'E-1']);
+
+  // Recomendações nunca incluem E-4 (visitado=SIM) nem E-1/E-2 (já planejados); E-3 (alta + gestante) vence E-5 (baixa) mesmo perto
+  const rec = recomendarVisitasParaPlanejamento(plano, { agora });
+  assert.equal(rec.recomendacoes.some((r) => r.idPaciente === 'E-4'), false);
+  assert.equal(rec.recomendacoes.some((r) => r.idPaciente === 'E-1' || r.idPaciente === 'E-2'), false);
+  assert.equal(rec.recomendacoes[0].idPaciente, 'E-3');
+  assert.equal(rec.recomendacoes[0].proximidadeCalculavel, true);
+  assert.match(rec.recomendacoes[0].motivoResumo, /Prioridade alta/i);
+
+  // Paciente sem data de última visita sinaliza histórico ausente (nunca inventa data)
+  const e2 = plano.visitas.find((v) => v.idPaciente === 'E-2');
+  assert.equal(e2.ultimaVisitaEm, null);
+
+  // CRUD manual do planejamento: capacidade, mover, substituir, remover, recusar e restaurar
+  let editado = definirCapacidadePlanejamento(plano, 4, agora);
+  assert.equal(editado.capacidadeVisitas, 4);
+  editado = adicionarPacienteAoPlanejamento(editado, 'E-3', { agora });
+  assert.deepEqual(obterVisitasPlanejadasOrdenadas(editado).map((v) => v.idPaciente), ['E-2', 'E-1', 'E-3']);
+  editado = reordenarPacienteNoPlanejamento(editado, 'E-3', 'up', { agora });
+  assert.deepEqual(obterVisitasPlanejadasOrdenadas(editado).map((v) => v.idPaciente), ['E-2', 'E-3', 'E-1']);
+  editado = substituirPacienteNoPlanejamento(editado, 'E-1', 'E-5', { agora });
+  assert.deepEqual(obterVisitasPlanejadasOrdenadas(editado).map((v) => v.idPaciente), ['E-2', 'E-3', 'E-5']);
+  assert.equal(editado.visitas.find((v) => v.idPaciente === 'E-1').ordemPlanejamento, null);
+  editado = removerPacienteDoPlanejamento(editado, 'E-5', { agora });
+  assert.deepEqual(obterVisitasPlanejadasOrdenadas(editado).map((v) => v.idPaciente), ['E-2', 'E-3']);
+
+  editado = recusarRecomendacao(editado, 'E-5', { agora });
+  assert.equal(
+    recomendarVisitasParaPlanejamento(editado, { agora }).recomendacoes.some((r) => r.idPaciente === 'E-5'),
+    false,
+  );
+  editado = restaurarRecomendacoesRecusadas(editado, { agora });
+  assert.equal(
+    recomendarVisitasParaPlanejamento(editado, { agora }).recomendacoes.some((r) => r.idPaciente === 'E-5'),
+    true,
+  );
+});
+
+test('Cenário realista com 700 pacientes, 5 planejados, visitas concluídas/pendentes, exportação e reimportação sem perdas', () => {
+  const agora = Date.UTC(2026, 10, 16, 14, 0, 0);
+  const cabecalho = [
+    'id_paciente',
+    'nome_paciente',
+    'endereco_digital',
+    'prioridade',
+    'ultima_visita',
+    'condicao',
+    'ordem_planejamento',
+    'visitado',
+    'equipe_ref',
+  ];
+  const linhas = [cabecalho];
+  const condicoes = [
+    'Acamado / curativo',
+    'Gestante alto risco',
+    'Hipertensão / acompanhamento',
+    'Puerpério / recém-nascido',
+    '',
+  ];
+  const prioridades = ['alta', 'media', 'baixa'];
+  // 700 pacientes distribuídos pela região de Santo André
+  for (let i = 1; i <= 700; i++) {
+    const lat = -23.655 - ((i % 35) * 0.0011);
+    const lon = -46.545 + (Math.floor(i / 35) * 0.0014);
+    const plus = CodificarCurto(lat, lon);
+    const idPac = `PAC-${String(i).padStart(4, '0')}`;
+    const nome = `Paciente Territorial ${String(i).padStart(3, '0')}`;
+    const prio = i <= 5 ? (i === 5 ? 'baixa' : 'media') : (i === 12 ? 'alta' : prioridades[i % 3]);
+    const cond = i === 12 ? 'Acamado urgente / alta hospitalar' : condicoes[i % condicoes.length];
+    const ultimaVisita =
+      i === 12
+        ? new Date(agora - 210 * 86400000).toISOString().slice(0, 10)
+        : i % 7 === 0
+          ? ''
+          : new Date(agora - ((i * 5) % 150 + 3) * 86400000).toISOString().slice(0, 10);
+    // Primeiros 5 pacientes possuem ordem manual (5 -> 1 invertida propositalmente para testar respeito à ordem)
+    const ordem = i <= 5 ? String(6 - i) : '';
+    linhas.push([idPac, nome, plus, prio, ultimaVisita, cond, ordem, 'NÃO', `EQ-${(i % 4) + 1}`]);
+  }
+
+  const xlsxBytes = criarXlsxSimplesTeste(linhas, { sheetName: 'Cronograma' });
+  const t0 = performance.now();
+  const preview = prepararImportacaoPlanilha({ bytes: xlsxBytes, agora });
+  assert.equal(preview.ok, true);
+  assert.equal(preview.resumo.validas, 700);
+  assert.equal(preview.resumo.visitasPlanejadas, 5);
+  assert.equal(preview.resumo.baseTerritorial, 695);
+
+  const { plano: planoInicial } = confirmarImportacaoPlanilha(preview, {
+    capacidadeVisitas: 8,
+    agora,
+  });
+  assert.equal(planoInicial.pacientes.length, 700);
+  assert.equal(planoInicial.visitas.length, 700);
+
+  // Ordem manual 1..5 corresponde a PAC-0005, PAC-0004, PAC-0003, PAC-0002, PAC-0001
+  const planejadasIniciais = obterVisitasPlanejadasOrdenadas(planoInicial);
+  assert.deepEqual(
+    planejadasIniciais.map((v) => v.idPaciente),
+    ['PAC-0005', 'PAC-0004', 'PAC-0003', 'PAC-0002', 'PAC-0001'],
+  );
+
+  // Motor de recomendação deve ranquear 695 elegíveis rapidamente, dando precedência a urgências/alta + condições + tempo + proximidade
+  const recInfo = recomendarVisitasParaPlanejamento(planoInicial, { limite: 10, agora });
+  assert.equal(recInfo.totalElegiveis, 695);
+  assert.equal(recInfo.recomendacoes.length, 10);
+  assert.equal(recInfo.vagasRestantes, 3); // capacidade 8 - 5 planejados
+  // Todos os recomendados de topo têm prioridade alta (1000+ pts) vencendo baixa mesmo perto
+  assert.equal(recInfo.recomendacoes[0].prioridade, 'alta');
+  assert.ok(recInfo.recomendacoes[0].proximidadeCalculavel);
+  assert.ok(recInfo.recomendacoes.some((r) => r.idPaciente === 'PAC-0012'));
+  // Busca textual na base de 700 pacientes encontra paciente específico instantaneamente
+  const busca = pesquisarPacientesPlanejamento(planoInicial, 'PAC-0350', { agora });
+  assert.equal(busca.length, 1);
+  assert.equal(busca[0].idPaciente, 'PAC-0350');
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 3000, `Fluxo de 700 pacientes deve ser rápido (levou ${elapsedMs.toFixed(1)} ms)`);
+
+  // Incluir planejadas na rota NÃO marca nenhuma como visitado=SIM nem altera ultima_visita
+  const pontosRota = planejadasIniciais.map((v, idx) => converterVisitaParaPontoTrajeto(v, `P${idx + 1}`));
+  assert.equal(pontosRota.length, 5);
+  assert.equal(planoInicial.visitas.some((v) => v.visitado === true), false);
+
+  // Marca 2 planejados (PAC-0005 e PAC-0003) + 1 avulso fora do plano (PAC-0050) como REALIZADA;
+  // e marca PAC-0004 como NAO_REALIZADA (permanece pendente sem alterar ultima_visita)
+  const ultimaAntesPac4 = planoInicial.visitas.find((v) => v.idPaciente === 'PAC-0004').ultimaVisitaEm;
+  let planoCampo = atualizarStatusVisita(planoInicial, 'PAC-0005', STATUS_VISITA.REALIZADA, { agora });
+  planoCampo = atualizarStatusVisita(planoCampo, 'PAC-0003', STATUS_VISITA.REALIZADA, { agora });
+  planoCampo = atualizarStatusVisita(planoCampo, 'PAC-0050', STATUS_VISITA.REALIZADA, { agora });
+  planoCampo = atualizarStatusVisita(planoCampo, 'PAC-0004', STATUS_VISITA.NAO_REALIZADA, { agora });
+
+  const pac5 = planoCampo.visitas.find((v) => v.idPaciente === 'PAC-0005');
+  const pac50 = planoCampo.visitas.find((v) => v.idPaciente === 'PAC-0050');
+  const pac4 = planoCampo.visitas.find((v) => v.idPaciente === 'PAC-0004');
+  assert.equal(pac5.visitado, true);
+  assert.equal(pac5.ultimaVisitaEm, '2026-11-16');
+  assert.equal(pac50.visitado, true);
+  assert.equal(pac50.ultimaVisitaEm, '2026-11-16');
+  assert.equal(pac4.visitado, false);
+  assert.equal(pac4.status, STATUS_VISITA.NAO_REALIZADA);
+  assert.equal(pac4.ultimaVisitaEm, ultimaAntesPac4);
+
+  // Visitados neste ciclo nunca voltam nas recomendações nem nas sugestões de rota
+  const recApos = recomendarVisitasParaPlanejamento(planoCampo, { limite: 700, agora });
+  assert.equal(recApos.recomendacoes.some((r) => r.idPaciente === 'PAC-0005' || r.idPaciente === 'PAC-0050'), false);
+  const sugRota = sugerirVisitasProximasAoTrajeto({
+    pacientes: planoCampo.pacientes,
+    visitasPlanejadas: planoCampo.visitas,
+    pontoAncora: { latitude: pac50.latitude, longitude: pac50.longitude },
+    raioMetros: 800,
+    limite: 20,
+    agora,
+  });
+  assert.equal(sugRota.some((s) => s.pacienteId === pac50.pacienteId), false);
+
+  // Exportação principal (completa = 700) e secundária (somente não visitados = 697)
+  const expCompletaBytes = exportarPlanilhaVisitasXlsx(planoCampo, { apenasNaoVisitados: false, agora });
+  const parsedCompleta = parseXlsxBuffer(expCompletaBytes);
+  assert.equal(parsedCompleta.ok, true);
+  assert.equal(parsedCompleta.sheets[0].rows.length, 700);
+  const rowPac5 = parsedCompleta.sheets[0].rows.find((r) => r.values.id_paciente === 'PAC-0005').values;
+  const rowPac50 = parsedCompleta.sheets[0].rows.find((r) => r.values.id_paciente === 'PAC-0050').values;
+  const rowPac4 = parsedCompleta.sheets[0].rows.find((r) => r.values.id_paciente === 'PAC-0004').values;
+  assert.equal(rowPac5.visitado, 'SIM');
+  assert.equal(rowPac5.ultima_visita, '16/11/2026');
+  assert.equal(rowPac50.visitado, 'SIM');
+  assert.equal(rowPac4.visitado, 'NÃO');
+  assert.equal(rowPac4.ordem_planejamento, 2); // ordem pendente preservada!
+  assert.ok(rowPac4.equipe_ref); // coluna extra preservada!
+
+  const expPendentesBytes = exportarPlanilhaVisitasXlsx(planoCampo, { apenasNaoVisitados: true, agora });
+  const parsedPendentes = parseXlsxBuffer(expPendentesBytes);
+  assert.equal(parsedPendentes.ok, true);
+  assert.equal(parsedPendentes.sheets[0].rows.length, 697);
+  assert.equal(parsedPendentes.sheets[0].rows.every((r) => r.values.visitado === 'NÃO'), true);
+
+  // Reimportar planilha completa preservando plano existente e em novo ciclo sem duplicar nem perder dados
+  const previewReimport = prepararImportacaoPlanilha({
+    bytes: expCompletaBytes,
+    pacientesExistentes: planoCampo.pacientes,
+    visitasExistentes: planoCampo.visitas,
+    agora,
+  });
+  assert.equal(previewReimport.resumo.validas, 700);
+  assert.equal(previewReimport.resumo.visitadosNaPlanilha, 3);
+  const { plano: planoReimportado } = confirmarImportacaoPlanilha(previewReimport, {
+    planoExistente: planoCampo,
+    agora,
+  });
+  assert.equal(planoReimportado.pacientes.length, 700);
+  assert.equal(planoReimportado.visitas.length, 700);
+  assert.equal(planoReimportado.visitas.find((v) => v.idPaciente === 'PAC-0005').visitado, true);
+  assert.equal(planoReimportado.visitas.find((v) => v.idPaciente === 'PAC-0050').visitado, true);
+  assert.deepEqual(
+    obterVisitasPlanejadasOrdenadas(planoReimportado).map((v) => v.idPaciente),
+    ['PAC-0004', 'PAC-0002', 'PAC-0001'],
+  );
+  // ACS consegue reorganizar livremente após reimportação
+  const reorganizado = reordenarPacienteNoPlanejamento(planoReimportado, 'PAC-0001', 'up', { agora });
+  assert.deepEqual(
+    obterVisitasPlanejadasOrdenadas(reorganizado).map((v) => v.idPaciente),
+    ['PAC-0004', 'PAC-0001', 'PAC-0002'],
+  );
+});
+
