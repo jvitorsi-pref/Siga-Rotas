@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { zipSync, strToU8 } from '../planejamento/vendor/fflate.mjs';
 
@@ -23,6 +24,9 @@ import {
   converterVisitaParaPontoTrajeto,
   criarMotorPrioridadeVisitas,
   definirCapacidadePlanejamento,
+  descreverDetalhesVisita,
+  formatarDistanciaProximidade,
+  formatarNomePessoa,
   obterVisitasPlanejadasOrdenadas,
   organizarCronogramaVisitas,
   pesquisarPacientesPlanejamento,
@@ -614,5 +618,140 @@ test('Cenário realista com 700 pacientes, 5 planejados, visitas concluídas/pen
     obterVisitasPlanejadasOrdenadas(reorganizado).map((v) => v.idPaciente),
     ['PAC-0004', 'PAC-0001', 'PAC-0002'],
   );
+});
+
+test('Refinamentos do planejamento: modal do mapa, regras Realizada/Não realizada, recomendações limpas e ordem sem duplicatas', () => {
+  const agora = Date.UTC(2026, 10, 30, 12, 0, 0); // 30/11/2026 -> 184 dias após 30/05/2026
+  const bytes = criarXlsxSimplesTeste([
+    ['id_paciente', 'nome', 'endereco_digital', 'latitude', 'longitude', 'prioridade', 'condicao', 'ultima_visita', 'ordem_planejamento', 'visitado'],
+    ['1', 'BENEDITO AGRIPINO', '588M7GP4+Q9', -23.6600, -46.5300, 'media', '', '2026-06-01', 1, 'NAO'],
+    ['2', 'CARLOS ALMEIDA', '588M7GP4+R1', -23.6602, -46.5302, 'media', '', '2026-06-01', 2, 'NAO'],
+    ['3', 'ANA PAULA DA SILVA', '588M7GP4+Q8', -23.6605, -46.5304, 'media', '', '2026-05-30', '', 'NAO'],
+    ['4', 'MARIA DE SOUZA', '', -23.6720, -46.5350, 'alta', 'Acamado', '2026-09-20', '', 'NAO'],
+    ['5', 'JOSE FERREIRA', '', -23.6850, -46.5450, 'baixa', '', '2026-05-30', '', 'NAO'],
+    ['6', 'PEDRO VISITADO', '588M7GP4+ZZ', -23.6610, -46.5310, 'media', '', '2026-10-15', '', 'SIM'],
+    ['7', 'SEM COORD', '', '', '', 'alta', '', '2026-05-30', '', 'NAO'],
+  ]);
+
+  const { plano } = confirmarImportacaoPlanilha(prepararImportacaoPlanilha({ bytes, agora }), { agora });
+
+  // Cenário 3: Paciente inicialmente visitado (SIM) marcado como NAO_REALIZADA preserva ultima_visita anterior
+  const aposNaoRealizada = atualizarStatusVisita(plano, '6', STATUS_VISITA.NAO_REALIZADA, { agora });
+  const pedro = aposNaoRealizada.visitas.find((v) => v.idPaciente === '6');
+  assert.equal(pedro.visitado, false);
+  assert.equal(pedro.status, STATUS_VISITA.NAO_REALIZADA);
+  assert.equal(pedro.ultimaVisitaEm, '2026-10-15');
+
+  // Cenário 1 & 2: Detalhes do modal do mapa e registro Realizada atualiza visitado + ultima_visita e remove das recomendações
+  const detalheAna = descreverDetalhesVisita(plano.visitas.find((v) => v.idPaciente === '3'), { agora });
+  assert.equal(detalheAna.nome, 'Ana Paula da Silva');
+  assert.equal(detalheAna.idPacienteTexto, '3');
+  assert.equal(detalheAna.enderecoDigitalTexto, '588M7GP4+Q8');
+  assert.equal(detalheAna.prioridadeTexto, 'Média');
+  assert.equal(detalheAna.ultimaVisitaTexto, '30/05/2026 (há 184 dias)');
+  assert.equal(detalheAna.situacaoPlanejamentoTexto, 'Fora do planejamento (base territorial)');
+  assert.equal(detalheAna.statusVisitaTexto, 'Pendente (visitado: NÃO)');
+
+  const planoComNula = {
+    ...plano,
+    visitas: [
+      ...plano.visitas,
+      {
+        id: 'vis-sem-coord',
+        pacienteId: 'pac-sem-coord',
+        idPaciente: '7',
+        nome: 'SEM COORD',
+        enderecoDigital: '',
+        latitude: null,
+        longitude: '',
+        prioridadeCronograma: 'alta',
+        condicao: '',
+        ultimaVisitaEm: '2026-05-30',
+        ordemPlanejamento: null,
+        planejada: false,
+        visitado: false,
+        status: STATUS_VISITA.PLANEJADA,
+      },
+    ],
+  };
+
+  // Cenário 5 & 6: Recomendações com formatação limpa, sem "próximo a N planejado(s)" nem motivo repetitivo
+  const recInfo = recomendarVisitasParaPlanejamento(planoComNula, { limite: 10, agora });
+  const recAna = recInfo.recomendacoes.find((r) => r.idPaciente === '3');
+  const recMaria = recInfo.recomendacoes.find((r) => r.idPaciente === '4');
+  const recJose = recInfo.recomendacoes.find((r) => r.idPaciente === '5');
+  assert.ok(recAna && recMaria && recJose);
+  assert.equal(recInfo.recomendacoes.some((r) => r.idPaciente === '6'), false); // visitado=SIM não recomendado
+  assert.equal(recInfo.recomendacoes.some((r) => r.idPaciente === '7'), false); // sem coordenada válida (null/'' nunca vira 0)
+  assert.equal(recMaria.motivoResumo, 'Paciente com prioridade alta e condição que exige atenção.');
+  assert.equal(recJose.motivoResumo, 'Paciente há 184 dias sem receber visita.');
+  assert.match(recAna.rotuloProximidade, /^\d+ m de Benedito Agripino$/);
+  assert.equal(recAna.motivoResumo, 'Paciente com prioridade média, há 184 dias sem visita e próximo de Benedito Agripino.');
+  assert.match(recMaria.rotuloProximidade, /^1,\d km de Carlos Almeida$/);
+  assert.match(recJose.rotuloProximidade, /^\d+,\d km de Carlos Almeida$/);
+  assert.doesNotMatch(recAna.rotuloProximidade, /planejado\(s\)/i);
+
+  // Sem pacientes planejados: nunca inventa distância usando pontoReferencia
+  const semPlano = removerPacienteDoPlanejamento(removerPacienteDoPlanejamento(plano, '1', { agora }), '2', { agora });
+  assert.equal(semPlano.pacientes.length, 6); // remover nunca apaga da base territorial
+  const recSemRef = recomendarVisitasParaPlanejamento(semPlano, {
+    limite: 5,
+    pontoReferencia: { latitude: -23.66, longitude: -46.53, rotulo: 'Origem' },
+    agora,
+  });
+  assert.equal(recSemRef.recomendacoes[0].proximidadeCalculavel, false);
+  assert.equal(recSemRef.recomendacoes[0].distanciaPlanejadoMetros, null);
+  assert.equal(recSemRef.recomendacoes[0].rotuloProximidade, 'Nenhum paciente planejado como referência');
+
+  // Cenário 7 & 8: Remover renumera 1..N e Substituir assume a posição exata sem duplicatas
+  const removidoPrimeiro = removerPacienteDoPlanejamento(plano, '1', { agora });
+  assert.deepEqual(
+    obterVisitasPlanejadasOrdenadas(removidoPrimeiro).map((v) => ({ id: v.idPaciente, ord: v.ordemPlanejamento })),
+    [{ id: '2', ord: 1 }],
+  );
+  assert.ok(removidoPrimeiro.pacientes.find((p) => p.idPaciente === '1'));
+
+  const substituido = substituirPacienteNoPlanejamento(plano, '1', '3', { agora });
+  assert.deepEqual(
+    obterVisitasPlanejadasOrdenadas(substituido).map((v) => ({ id: v.idPaciente, ord: v.ordemPlanejamento })),
+    [{ id: '3', ord: 1 }, { id: '2', ord: 2 }],
+  );
+  // Tentativa de substituir por alguém já planejado ou já visitado não cria duplicata
+  const dupTentativa = substituirPacienteNoPlanejamento(substituido, '2', '3', { agora });
+  assert.deepEqual(
+    obterVisitasPlanejadasOrdenadas(dupTentativa).map((v) => v.idPaciente),
+    ['3', '2'],
+  );
+
+  // Cenário 4: Aplicar à rota (converterVisitaParaPontoTrajeto) não altera status de visitado nem ultima_visita
+  const parada = converterVisitaParaPontoTrajeto(plano.visitas.find((v) => v.idPaciente === '1'));
+  assert.ok(parada);
+  assert.equal(plano.visitas.find((v) => v.idPaciente === '1').visitado, false);
+
+  // Marcar recomendada como realizada remove-a das recomendações imediatas
+  const planoComAnaRealizada = atualizarStatusVisita(plano, '3', STATUS_VISITA.REALIZADA, { agora });
+  const recAposAnaRealizada = recomendarVisitasParaPlanejamento(planoComAnaRealizada, { limite: 10, agora });
+  assert.equal(recAposAnaRealizada.recomendacoes.some((r) => r.idPaciente === '3'), false);
+  assert.equal(planoComAnaRealizada.visitas.find((v) => v.idPaciente === '3').ultimaVisitaEm, '2026-11-30');
+
+  // Helpers auxiliares
+  assert.equal(formatarNomePessoa('JOAO DA SILVA'), 'Joao da Silva');
+  assert.equal(formatarNomePessoa('Benedito Agripino'), 'Benedito Agripino');
+  assert.equal(formatarDistanciaProximidade(84.4), '84 m');
+  assert.equal(formatarDistanciaProximidade(1420), '1,4 km');
+});
+
+test('Interface Web e APK mantêm modal do mapa e 4 ações exclusivas na aba Planejamento', () => {
+  const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const swJs = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+
+  assert.match(indexHtml, /id="visit-detail-modal"/);
+  assert.match(indexHtml, /id="visit-detail-realizada"/);
+  assert.match(indexHtml, /id="visit-detail-nao-realizada"/);
+  assert.match(appJs, /abrirModalDetalheVisitaWeb/);
+  assert.match(appJs, /descreverDetalhesVisita/);
+  assert.match(appJs, /data-visit-move="up"[\s\S]*data-visit-move="down"[\s\S]*data-visit-replace-start="1"[\s\S]*data-visit-plan-remove="1"/);
+  assert.match(swJs, /siga-rotas-v22/);
 });
 

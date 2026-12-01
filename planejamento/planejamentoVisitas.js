@@ -69,6 +69,94 @@ function rotuloPrioridade(prioridade) {
   return 'Média';
 }
 
+const PREPOSICOES_NOME = new Set(['da', 'de', 'do', 'das', 'dos', 'e']);
+
+export function formatarNomePessoa(nome) {
+  const bruto = String(nome || '').trim().replace(/\s+/g, ' ');
+  if (!bruto) return '';
+  const temMinuscula = /[a-záéíóúâêôãõç]/.test(bruto);
+  const temMaiuscula = /[A-ZÁÉÍÓÚÂÊÔÃÕÇ]/.test(bruto);
+  if (temMinuscula || !temMaiuscula) return bruto;
+  return bruto
+    .toLowerCase()
+    .split(' ')
+    .map((palavra, idx) => {
+      if (idx > 0 && PREPOSICOES_NOME.has(palavra)) return palavra;
+      return palavra.charAt(0).toUpperCase() + palavra.slice(1);
+    })
+    .join(' ');
+}
+
+export function formatarDistanciaProximidade(metros) {
+  if (metros == null || metros === '' || !Number.isFinite(Number(metros)) || Number(metros) < 0) {
+    return '';
+  }
+  const m = Math.round(Number(metros));
+  if (m < 1000) return `${m} m`;
+  return `${(m / 1000).toFixed(1).replace('.', ',')} km`;
+}
+
+function coordenadaValidaVisita(obj) {
+  if (!obj) return false;
+  if (obj.latitude == null || obj.latitude === '' || obj.longitude == null || obj.longitude === '') {
+    return false;
+  }
+  const lat = Number(obj.latitude);
+  const lon = Number(obj.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+}
+
+export function descreverDetalhesVisita(visita, { agora = Date.now() } = {}) {
+  if (!visita) return null;
+  const visitado = visita.visitado === true || visita.status === STATUS_VISITA.REALIZADA;
+  const statusNorm = visitado
+    ? STATUS_VISITA.REALIZADA
+    : normalizarStatusVisita(visita.status, {
+        planejada: visita.ordemPlanejamento != null || visita.planejada === true,
+      });
+  const tempo = calcularTempoTranscorrido(visita.ultimaVisitaEm, agora);
+  const ultimaVisitaTexto = tempo.ultimaVisitaIso
+    ? `${formatarDataPtBr(tempo.ultimaVisitaIso)} (${tempo.rotuloTempo})`
+    : 'Histórico ausente';
+  const condicaoTexto = String(visita.condicao || '').trim();
+  const enderecoDigitalTexto =
+    visita.enderecoDigital ||
+    (coordenadaValidaVisita(visita)
+      ? `${Number(visita.latitude).toFixed(5)}, ${Number(visita.longitude).toFixed(5)}`
+      : 'Não informado');
+
+  let situacaoPlanejamentoTexto = 'Fora do planejamento (base territorial)';
+  if (visita.ordemPlanejamento != null) {
+    situacaoPlanejamentoTexto = `Planejada (ordem #${visita.ordemPlanejamento})`;
+  } else if (visita.planejada) {
+    situacaoPlanejamentoTexto = 'No planejamento';
+  }
+
+  let statusVisitaTexto = 'Pendente (visitado: NÃO)';
+  if (visitado) {
+    statusVisitaTexto = 'Realizada (visitado: SIM)';
+  } else if (statusNorm === STATUS_VISITA.NAO_REALIZADA) {
+    statusVisitaTexto = 'Não realizada (visitado: NÃO)';
+  }
+
+  return {
+    id: visita.id || null,
+    pacienteId: visita.pacienteId || null,
+    idPaciente: visita.idPaciente || null,
+    nome: formatarNomePessoa(visita.nome) || 'Paciente',
+    idPacienteTexto: visita.idPaciente ? String(visita.idPaciente) : 'Não informado',
+    enderecoDigitalTexto,
+    prioridadeTexto: rotuloPrioridade(visita.prioridadeCronograma),
+    condicaoTexto,
+    ultimaVisitaTexto,
+    situacaoPlanejamentoTexto,
+    statusVisitaTexto,
+    visitado,
+    status: statusNorm,
+  };
+}
+
 function hojeIsoDe(agora = Date.now()) {
   return formatarDataIsoDia(new Date(agora)) || '2026-01-01';
 }
@@ -579,6 +667,42 @@ export function definirCapacidadePlanejamento(plano, capacidade, agora = Date.no
   };
 }
 
+function normalizarOrdensPlanejadasVisitas(visitas = [], agoraIso) {
+  const pendentes = (visitas || [])
+    .filter((v) => {
+      const visitado = v.visitado === true || v.status === STATUS_VISITA.REALIZADA;
+      return !visitado && (v.ordemPlanejamento != null || v.planejada === true);
+    })
+    .slice()
+    .sort((a, b) => {
+      const aOrd = Number.isInteger(Number(a.ordemPlanejamento))
+        ? Number(a.ordemPlanejamento)
+        : Number.MAX_SAFE_INTEGER;
+      const bOrd = Number.isInteger(Number(b.ordemPlanejamento))
+        ? Number(b.ordemPlanejamento)
+        : Number.MAX_SAFE_INTEGER;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
+    });
+
+  const ordemPorId = new Map();
+  pendentes.forEach((v, idx) => {
+    ordemPorId.set(v.id, idx + 1);
+  });
+
+  return (visitas || []).map((v) => {
+    if (!ordemPorId.has(v.id)) return v;
+    const novaOrdem = ordemPorId.get(v.id);
+    if (v.ordemPlanejamento === novaOrdem && v.planejada === true) return v;
+    return {
+      ...v,
+      ordemPlanejamento: novaOrdem,
+      planejada: true,
+      atualizadoEm: agoraIso,
+    };
+  });
+}
+
 export function adicionarPacienteAoPlanejamento(
   plano,
   identificador,
@@ -591,6 +715,12 @@ export function adicionarPacienteAoPlanejamento(
   );
   if (!alvo) return plano;
 
+  const alvoVisitado = alvo.visitado === true || alvo.status === STATUS_VISITA.REALIZADA;
+  const alvoJaPlanejado = alvo.ordemPlanejamento != null || alvo.planejada === true;
+  if (alvoVisitado || alvoJaPlanejado) {
+    return plano;
+  }
+
   const ordensAtuais = plano.visitas
     .filter((v) => v.ordemPlanejamento != null && v.id !== alvo.id && !v.visitado)
     .map((v) => Number(v.ordemPlanejamento))
@@ -600,7 +730,7 @@ export function adicionarPacienteAoPlanejamento(
       ? Math.trunc(Number(ordem))
       : (ordensAtuais.length ? Math.max(...ordensAtuais) : 0) + 1;
 
-  const visitas = plano.visitas.map((v) => {
+  let visitas = plano.visitas.map((v) => {
     if (v.id !== alvo.id) return v;
     return {
       ...v,
@@ -609,6 +739,10 @@ export function adicionarPacienteAoPlanejamento(
       atualizadoEm: agoraIso,
     };
   });
+
+  if (ordem == null) {
+    visitas = normalizarOrdensPlanejadasVisitas(visitas, agoraIso);
+  }
 
   const recusadosIds = (plano.recusadosIds || []).filter(
     (id) => id !== alvo.id && id !== alvo.pacienteId && id !== alvo.idPaciente,
@@ -626,7 +760,7 @@ export function adicionarPacienteAoPlanejamento(
 export function removerPacienteDoPlanejamento(plano, identificador, { agora = Date.now() } = {}) {
   if (!plano || !Array.isArray(plano.visitas)) return plano;
   const agoraIso = new Date(agora).toISOString();
-  const visitas = plano.visitas.map((v) => {
+  const visitasComRemocao = plano.visitas.map((v) => {
     if (v.id !== identificador && v.pacienteId !== identificador && v.idPaciente !== identificador) {
       return v;
     }
@@ -637,6 +771,7 @@ export function removerPacienteDoPlanejamento(plano, identificador, { agora = Da
       atualizadoEm: agoraIso,
     };
   });
+  const visitas = normalizarOrdensPlanejadasVisitas(visitasComRemocao, agoraIso);
   return {
     ...plano,
     atualizadoEm: agoraIso,
@@ -711,23 +846,46 @@ export function substituirPacienteNoPlanejamento(
   );
   if (!saindo || !entrando || saindo.id === entrando.id) return plano;
 
-  const agoraIso = new Date(agora).toISOString();
-  const ordemAlvo = saindo.ordemPlanejamento ?? null;
+  const entrandoVisitado =
+    entrando.visitado === true || entrando.status === STATUS_VISITA.REALIZADA;
+  const entrandoJaPlanejado =
+    entrando.ordemPlanejamento != null || entrando.planejada === true;
+  if (entrandoVisitado || entrandoJaPlanejado) return plano;
 
-  const visitas = plano.visitas.map((v) => {
+  const agoraIso = new Date(agora).toISOString();
+  const planejadas = obterVisitasPlanejadasOrdenadas(plano, { incluirVisitadas: false });
+  const idxSaindo = planejadas.findIndex((v) => v.id === saindo.id);
+  const novaOrdemPorId = new Map();
+
+  if (idxSaindo >= 0) {
+    const novaSeq = planejadas.slice();
+    novaSeq[idxSaindo] = entrando;
+    novaSeq.forEach((v, i) => {
+      novaOrdemPorId.set(v.id, i + 1);
+    });
+  } else {
+    const ordemAlvo = saindo.ordemPlanejamento ?? 1;
+    novaOrdemPorId.set(entrando.id, ordemAlvo);
+  }
+
+  let visitas = plano.visitas.map((v) => {
     if (v.id === saindo.id) {
       return { ...v, ordemPlanejamento: null, planejada: false, atualizadoEm: agoraIso };
     }
-    if (v.id === entrando.id) {
+    if (novaOrdemPorId.has(v.id)) {
       return {
         ...v,
-        ordemPlanejamento: ordemAlvo != null ? ordemAlvo : 1,
+        ordemPlanejamento: novaOrdemPorId.get(v.id),
         planejada: true,
         atualizadoEm: agoraIso,
       };
     }
     return v;
   });
+
+  if (idxSaindo < 0) {
+    visitas = normalizarOrdensPlanejadasVisitas(visitas, agoraIso);
+  }
 
   const recusadosIds = (plano.recusadosIds || []).filter(
     (id) => id !== entrando.id && id !== entrando.pacienteId && id !== entrando.idPaciente,
@@ -805,11 +963,92 @@ export function pesquisarPacientesPlanejamento(
   return out;
 }
 
+function juntarClausulasPtBr(partes = []) {
+  if (!partes.length) return '';
+  if (partes.length === 1) return partes[0];
+  if (partes.length === 2) return `${partes[0]} e ${partes[1]}`;
+  return `${partes.slice(0, -1).join(', ')} e ${partes[partes.length - 1]}`;
+}
+
+function construirMotivoRecomendacao({
+  prioridade,
+  condicaoAtencao,
+  condicao,
+  status,
+  diasSemVisita,
+  historicoAusente,
+  proximidadeCalculavel,
+  distanciaPlanejadoMetros,
+  nomeMaisProximo,
+}) {
+  const partes = [];
+  if (prioridade === PRIORIDADE_CRONOGRAMA.ALTA) {
+    partes.push('com prioridade alta');
+  } else if (
+    prioridade === PRIORIDADE_CRONOGRAMA.MEDIA &&
+    (condicaoAtencao ||
+      status === STATUS_VISITA.NAO_REALIZADA ||
+      (diasSemVisita != null && diasSemVisita >= 30) ||
+      (proximidadeCalculavel && distanciaPlanejadoMetros != null && distanciaPlanejadoMetros <= 650))
+  ) {
+    partes.push('com prioridade média');
+  }
+
+  if (condicaoAtencao) {
+    partes.push('condição que exige atenção');
+  } else if (condicao && partes.length === 0) {
+    partes.push('com condição cadastrada');
+  }
+
+  if (status === STATUS_VISITA.NAO_REALIZADA && partes.length < 3) {
+    partes.push('visita anterior não realizada');
+  }
+
+  const incluiProximidade =
+    proximidadeCalculavel &&
+    distanciaPlanejadoMetros != null &&
+    distanciaPlanejadoMetros <= 650 &&
+    Boolean(nomeMaisProximo) &&
+    !(prioridade === PRIORIDADE_CRONOGRAMA.ALTA && condicaoAtencao);
+
+  if (diasSemVisita != null && diasSemVisita >= 30) {
+    if (!(prioridade === PRIORIDADE_CRONOGRAMA.ALTA && condicaoAtencao && diasSemVisita < 120)) {
+      partes.push(
+        incluiProximidade
+          ? `há ${diasSemVisita} ${diasSemVisita === 1 ? 'dia' : 'dias'} sem visita`
+          : `há ${diasSemVisita} ${diasSemVisita === 1 ? 'dia' : 'dias'} sem receber visita`,
+      );
+    }
+  } else if (historicoAusente && partes.length < 2) {
+    partes.push('sem registro de última visita');
+  }
+
+  if (incluiProximidade && partes.length < 3) {
+    partes.push(`próximo de ${nomeMaisProximo}`);
+  }
+
+  if (!partes.length) {
+    if (prioridade === PRIORIDADE_CRONOGRAMA.MEDIA) {
+      partes.push('com prioridade média');
+    } else if (condicao) {
+      partes.push('com condição cadastrada');
+    } else if (proximidadeCalculavel && nomeMaisProximo) {
+      partes.push(`próximo de ${nomeMaisProximo}`);
+    } else if (diasSemVisita != null && diasSemVisita > 0) {
+      partes.push(`há ${diasSemVisita} ${diasSemVisita === 1 ? 'dia' : 'dias'} sem receber visita`);
+    } else {
+      partes.push('disponível na base territorial');
+    }
+  }
+
+  return `Paciente ${juntarClausulasPtBr(partes)}.`;
+}
+
 /**
  * Recomenda pacientes não planejados e ainda não visitados combinando:
  *  (A) Necessidade de atenção, prioridade e condição cadastrada (com precedência estrita sobre proximidade);
  *  (B) Tempo desde a última visita (tratando ausência de forma explícita);
- *  (C) Proximidade geográfica aos pacientes já planejados (agrupamento territorial).
+ *  (C) Proximidade geográfica ao paciente já planejado mais próximo.
  */
 export function recomendarVisitasParaPlanejamento(
   plano,
@@ -838,30 +1077,17 @@ export function recomendarVisitasParaPlanejamento(
 
   const ancorasXY = [];
   for (const anc of ancorasFonte) {
-    if (Number.isFinite(Number(anc.latitude)) && Number.isFinite(Number(anc.longitude))) {
+    if (coordenadaValidaVisita(anc)) {
       ancorasXY.push({
         anc,
         xy: project(Number(anc.longitude), Number(anc.latitude)),
       });
     }
   }
-  if (
-    !ancorasXY.length &&
-    pontoReferencia &&
-    Number.isFinite(Number(pontoReferencia.latitude)) &&
-    Number.isFinite(Number(pontoReferencia.longitude))
-  ) {
-    ancorasXY.push({
-      anc: {
-        id: 'ref',
-        nome: pontoReferencia.rotulo || 'Ponto de referência',
-        ordemPlanejamento: null,
-        latitude: Number(pontoReferencia.latitude),
-        longitude: Number(pontoReferencia.longitude),
-      },
-      xy: project(Number(pontoReferencia.longitude), Number(pontoReferencia.latitude)),
-    });
-  }
+  const refXY =
+    !ancorasXY.length && coordenadaValidaVisita(pontoReferencia)
+      ? project(Number(pontoReferencia.longitude), Number(pontoReferencia.latitude))
+      : null;
 
   const candidatos = [];
   for (const v of visitas) {
@@ -871,56 +1097,40 @@ export function recomendarVisitasParaPlanejamento(
     if (recusados.has(v.id) || recusados.has(v.pacienteId) || (v.idPaciente && recusados.has(v.idPaciente))) {
       continue;
     }
-    if (!Number.isFinite(Number(v.latitude)) || !Number.isFinite(Number(v.longitude))) continue;
+    if (!coordenadaValidaVisita(v)) continue;
 
     // (A) Necessidade de atenção, prioridade e condição registrada (sem inventar diagnósticos)
     const prio = v.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA;
     let pontosAtencao = prio === PRIORIDADE_CRONOGRAMA.ALTA ? 1000 : prio === PRIORIDADE_CRONOGRAMA.BAIXA ? 100 : 420;
     const condicao = String(v.condicao || '').trim();
     const condicaoAtencao = contemTermoAtencaoCondicao(condicao);
-    const motivos = [`Prioridade ${rotuloPrioridade(prio).toLowerCase()}`];
 
     if (condicao) {
-      if (condicaoAtencao) {
-        pontosAtencao += 180;
-        motivos.push(`Condição informada com atenção: ${condicao}`);
-      } else {
-        pontosAtencao += 75;
-        motivos.push(`Condição registrada: ${condicao}`);
-      }
+      pontosAtencao += condicaoAtencao ? 180 : 75;
     }
     if (v.status === STATUS_VISITA.NAO_REALIZADA) {
       pontosAtencao += 90;
-      motivos.push('Visita pendente / não realizada');
     }
 
     // (B) Tempo desde a última visita
     const tempo = calcularTempoTranscorrido(v.ultimaVisitaEm, agora);
-    let pontosTempo = 0;
-    if (tempo.historicoAusente) {
-      pontosTempo = 35;
-      motivos.push('Histórico de última visita ausente');
-    } else {
-      pontosTempo = Math.min(220, Math.round((tempo.diasSemVisita ?? 0) * 1.2));
-      motivos.push(
-        tempo.diasSemVisita === 0
-          ? 'Última visita hoje'
-          : `Última visita ${tempo.rotuloTempo} (${formatarDataPtBr(tempo.ultimaVisitaIso)})`,
-      );
-    }
+    const pontosTempo = tempo.historicoAusente
+      ? 35
+      : Math.min(220, Math.round((tempo.diasSemVisita ?? 0) * 1.2));
 
-    // (C) Proximidade geográfica aos planejados (limitado a <= 160 pts para nunca superar urgência)
+    // (C) Proximidade geográfica ao paciente planejado mais próximo (limitado a <= 160 pts)
     let proximidadeCalculavel = false;
     let distanciaPlanejadoMetros = null;
     let pacientePlanejadoProximo = null;
-    let agrupamentoProximo = 0;
     let pontosProximidade = 0;
-    let rotuloProximidade = 'Defina ao menos 1 visita planejada para calcular proximidade';
+    let rotuloProximidade = 'Nenhum paciente planejado como referência';
+    let distReferenciaInterna = Number.MAX_SAFE_INTEGER;
 
+    const [vx, vy] = project(Number(v.longitude), Number(v.latitude));
     if (ancorasXY.length) {
-      const [vx, vy] = project(Number(v.longitude), Number(v.latitude));
       let minDist = Infinity;
       let maisProximo = null;
+      let agrupamentoProximo = 0;
       for (const itemAnc of ancorasXY) {
         const d = dist(vx, vy, itemAnc.xy[0], itemAnc.xy[1]);
         if (d <= 450) agrupamentoProximo++;
@@ -932,33 +1142,59 @@ export function recomendarVisitasParaPlanejamento(
       if (Number.isFinite(minDist) && maisProximo) {
         proximidadeCalculavel = true;
         distanciaPlanejadoMetros = Math.round(minDist);
+        const nomeRef = formatarNomePessoa(maisProximo.nome);
         pacientePlanejadoProximo = {
           id: maisProximo.id,
           nome: maisProximo.nome,
+          nomeExibicao: nomeRef,
           ordemPlanejamento: maisProximo.ordemPlanejamento ?? null,
           distanciaMetros: distanciaPlanejadoMetros,
         };
         const baseProx = Math.round(130 * Math.max(0, 1 - distanciaPlanejadoMetros / 1400));
         const bonusGrupo = Math.min(30, agrupamentoProximo * 10);
         pontosProximidade = Math.min(160, baseProx + bonusGrupo);
-        rotuloProximidade = maisProximo.ordemPlanejamento != null
-          ? `${distanciaPlanejadoMetros} m de #${maisProximo.ordemPlanejamento} (${maisProximo.nome})`
-          : `${distanciaPlanejadoMetros} m de ${maisProximo.nome}`;
-        if (agrupamentoProximo > 1) {
-          rotuloProximidade += ` · próximo a ${agrupamentoProximo} planejado(s)`;
-        }
-        motivos.push(`Proximidade: ${rotuloProximidade}`);
+        const distFmt = formatarDistanciaProximidade(distanciaPlanejadoMetros);
+        rotuloProximidade = nomeRef ? `${distFmt} de ${nomeRef}` : distFmt;
       }
+    } else if (refXY) {
+      distReferenciaInterna = Math.round(dist(vx, vy, refXY[0], refXY[1]));
     }
 
     const pontuacao = pontosAtencao + pontosTempo + pontosProximidade;
+    const motivoResumo = construirMotivoRecomendacao({
+      prioridade: prio,
+      condicaoAtencao,
+      condicao,
+      status: v.status,
+      diasSemVisita: tempo.diasSemVisita,
+      historicoAusente: tempo.historicoAusente,
+      proximidadeCalculavel,
+      distanciaPlanejadoMetros,
+      nomeMaisProximo: pacientePlanejadoProximo?.nomeExibicao || '',
+    });
+
+    const ultimaVisitaPtBr = tempo.ultimaVisitaIso
+      ? formatarDataPtBr(tempo.ultimaVisitaIso)
+      : 'Histórico ausente';
+    const ultimaVisitaResumo = tempo.ultimaVisitaIso
+      ? `${ultimaVisitaPtBr} (${tempo.rotuloTempo})`
+      : 'Histórico ausente';
+    const identificacaoResumo = [
+      v.idPaciente ? `ID ${v.idPaciente}` : '',
+      v.enderecoDigital || v.codigoCompleto || 'Sem Plus Code',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     candidatos.push({
       id: v.id,
       visitaId: v.id,
       pacienteId: v.pacienteId,
       idPaciente: v.idPaciente,
-      nome: v.nome,
+      nome: formatarNomePessoa(v.nome),
+      nomeOriginal: v.nome,
       enderecoDigital: v.enderecoDigital || v.codigoCompleto || '',
+      identificacaoResumo,
       enderecoTexto: v.enderecoTexto || '',
       microarea: v.microarea || '',
       latitude: Number(v.latitude),
@@ -969,21 +1205,22 @@ export function recomendarVisitasParaPlanejamento(
       condicao,
       condicaoAtencao,
       ultimaVisitaEm: tempo.ultimaVisitaIso,
-      ultimaVisitaPtBr: tempo.ultimaVisitaIso ? formatarDataPtBr(tempo.ultimaVisitaIso) : 'Histórico ausente',
+      ultimaVisitaPtBr,
+      ultimaVisitaResumo,
       diasSemVisita: tempo.diasSemVisita,
       historicoAusente: tempo.historicoAusente,
       rotuloTempo: tempo.rotuloTempo,
       proximidadeCalculavel,
       distanciaPlanejadoMetros,
       pacientePlanejadoProximo,
-      agrupamentoProximo,
       rotuloProximidade,
+      distReferenciaInterna,
       pontosAtencao,
       pontosTempo,
       pontosProximidade,
       pontuacao,
-      motivos,
-      motivoResumo: motivos.join(' · '),
+      motivos: [motivoResumo],
+      motivoResumo,
     });
   }
 
@@ -992,8 +1229,8 @@ export function recomendarVisitasParaPlanejamento(
     const da = a.diasSemVisita ?? -1;
     const db = b.diasSemVisita ?? -1;
     if (db !== da) return db - da;
-    const distA = a.distanciaPlanejadoMetros ?? Number.MAX_SAFE_INTEGER;
-    const distB = b.distanciaPlanejadoMetros ?? Number.MAX_SAFE_INTEGER;
+    const distA = a.distanciaPlanejadoMetros ?? a.distReferenciaInterna ?? Number.MAX_SAFE_INTEGER;
+    const distB = b.distanciaPlanejadoMetros ?? b.distReferenciaInterna ?? Number.MAX_SAFE_INTEGER;
     if (distA !== distB) return distA - distB;
     return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
   });
@@ -1022,7 +1259,7 @@ export function recomendarVisitasParaPlanejamento(
     capacidadeVisitas: cap,
     vagasRestantes,
     totalElegiveis: candidatos.length,
-    ancorasPlanejadas: planejadasPendentes.length,
+    ancorasPlanejadas: ancorasXY.length,
   };
 }
 
