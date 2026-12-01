@@ -9,10 +9,22 @@
  *  - manifest.json
  */
 
-import { criarZip } from '../public/zip.js';
+import { zipSync } from '../planejamento/vendor/fflate.mjs';
 import { exportarOcorrenciasGeoJson } from '../ocorrencias/regras.js';
 import { formatarLogsTexto } from './loggerSistema.js';
 import { exportarRuasNaoOficiaisGeoJson } from './ruasNaoOficiais.js';
+
+function empacotarZipStore(entradas = []) {
+  const mapa = {};
+  for (const item of entradas || []) {
+    if (!item?.nome) continue;
+    mapa[item.nome] = [
+      item.conteudo instanceof Uint8Array ? item.conteudo : new Uint8Array(item.conteudo || []),
+      { level: 0 },
+    ];
+  }
+  return zipSync(mapa);
+}
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -158,7 +170,7 @@ export function montarPacoteDiagnosticoLogs({
     conteudo: utf8Bytes(`${JSON.stringify(manifest, null, 2)}\n`),
   });
 
-  const zipFn = typeof criarZipFn === 'function' ? criarZipFn : criarZip;
+  const zipFn = typeof criarZipFn === 'function' ? criarZipFn : empacotarZipStore;
   const zipBytes = zipFn(entradas.map(({ nome, conteudo }) => ({ nome, conteudo })));
 
   const files = entradas.map((e) => ({ nome: e.nome, name: e.nome, contentType: e.contentType, bytes: e.conteudo.length }));

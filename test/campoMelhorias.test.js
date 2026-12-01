@@ -440,5 +440,25 @@ describe('Melhorias estruturais Web/Node/Server', () => {
     // WebForms proxy allowlist inclui /api/ocorrencias/limpar
     const ashx = readFileSync(path.join(ROOT, 'webforms', 'ApiProxy.ashx'), 'utf8');
     assert.match(ashx, /"\/api\/ocorrencias\/limpar"/);
+
+    // Todos os módulos ES importados a partir de /app.js devem responder 200 (sem 404 como /public/zip.js)
+    const visitados = new Set();
+    const fila = ['/app.js', '/sw.js'];
+    while (fila.length) {
+      const rota = fila.shift();
+      if (visitados.has(rota)) continue;
+      visitados.add(rota);
+      const r = await fetch(baseUrl + rota);
+      assert.equal(r.status, 200, `Recurso estático ausente no servidor: ${rota}`);
+      const codigo = await r.text();
+      for (const m of codigo.matchAll(/(?:import\s+(?:[\s\S]*?from\s+)?|import\s*\()['"]([^'"]+)['"]/g)) {
+        const spec = m[1];
+        if (!spec.startsWith('.')) continue;
+        const resolvido = new URL(spec, baseUrl + rota).pathname;
+        if (!visitados.has(resolvido)) fila.push(resolvido);
+      }
+    }
+    assert.equal(visitados.has('/campo/pacoteLogs.js'), true);
+    assert.equal(visitados.has('/planejamento/vendor/fflate.mjs'), true);
   });
 });
