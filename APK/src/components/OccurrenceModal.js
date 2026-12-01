@@ -13,9 +13,12 @@ import {
   CATEGORIAS_OCORRENCIA,
   CLASSIFICACOES,
   CLASSIFICACAO_META,
+  ESCOPOS_GEOMETRIA_OCORRENCIA,
   STATUS_OCORRENCIA,
   TEMPORALIDADES,
+  normalizarEscopoGeometria,
   obterCategoriaExibicao,
+  obterEscopoPadraoCategoria,
 } from '../ocorrencias/catalogo.js';
 import { COLORS } from '../theme/colors';
 
@@ -35,13 +38,17 @@ const ROTULO_STATUS = {
 export function OccurrenceModal({
   visible,
   mode, // 'create' | 'detail'
+  draftKey = null,
   segmentoPreview,
+  segmentoDelim = null,
   coordinate,
   ocorrencia,
   usuarioId,
   submitting = false,
   errorText = null,
   onClose,
+  onStartPickEnd,
+  onClearDelim,
   onSubmitCreate,
   onInteract,
   onFocusCoordinate,
@@ -53,18 +60,21 @@ export function OccurrenceModal({
   const [temporalidade, setTemporalidade] = useState(
     CATEGORIAS_OCORRENCIA[0].temporalidadePadrao || TEMPORALIDADES.TEMPORARIA,
   );
+  const [escopoGeometria, setEscopoGeometria] = useState(
+    obterEscopoPadraoCategoria(CATEGORIAS_OCORRENCIA[0].id),
+  );
   const [descricao, setDescricao] = useState('');
   const [featureIdPreferido, setFeatureIdPreferido] = useState(null);
 
   useEffect(() => {
-    if (!visible) return;
     const catPadrao = CATEGORIAS_OCORRENCIA[0];
     setCategoria(catPadrao.id);
     setClassificacao(catPadrao.classificacaoPadrao || CLASSIFICACOES.PENALIZA);
     setTemporalidade(catPadrao.temporalidadePadrao || TEMPORALIDADES.TEMPORARIA);
+    setEscopoGeometria(obterEscopoPadraoCategoria(catPadrao.id));
     setDescricao('');
     setFeatureIdPreferido(segmentoPreview?.principal?.featureId ?? null);
-  }, [visible, segmentoPreview]);
+  }, [draftKey, segmentoPreview]);
 
   if (!visible) return null;
 
@@ -143,6 +153,11 @@ export function OccurrenceModal({
                           setCategoria(cat.id);
                           setClassificacao(cat.classificacaoPadrao);
                           setTemporalidade(cat.temporalidadePadrao);
+                          const proxEscopo = obterEscopoPadraoCategoria(cat.id);
+                          setEscopoGeometria(proxEscopo);
+                          if (proxEscopo !== ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
+                            onClearDelim?.();
+                          }
                         }}
                       >
                         <Text style={[styles.chipText, ativo && styles.chipTextActive]}>
@@ -152,6 +167,69 @@ export function OccurrenceModal({
                     );
                   })}
                 </View>
+
+                <Text style={styles.fieldLabel}>Abrangência na via</Text>
+                <View style={styles.rowGap}>
+                  <TouchableOpacity
+                    style={[
+                      styles.halfBtn,
+                      escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO && styles.chipActive,
+                    ]}
+                    onPress={() => {
+                      setEscopoGeometria(ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO);
+                      onClearDelim?.();
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO && styles.chipTextActive,
+                      ]}
+                    >
+                      Ponto localizado
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.halfBtn,
+                      escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && styles.chipActive,
+                    ]}
+                    onPress={() => setEscopoGeometria(ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO)}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && styles.chipTextActive,
+                      ]}
+                    >
+                      Trecho da via
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && (
+                  <View style={styles.delimBox}>
+                    <Text style={styles.delimInfo}>
+                      {segmentoDelim?.pontoFim && segmentoDelim?.geometria
+                        ? `Trecho delimitado: ${Math.round(Number(segmentoDelim.extensaoMetros) || 0)} m entre os dois pontos marcados.`
+                        : 'Trecho inteiro da via selecionado (opcionalmente delimite o fim no mapa).'}
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.delimBtn}
+                      onPress={() =>
+                        onStartPickEnd?.({
+                          latitude: principal?.latitude ?? coordinate?.lat,
+                          longitude: principal?.longitude ?? coordinate?.lon,
+                          featureId: principal?.featureId ?? featureIdPreferido ?? null,
+                        })
+                      }
+                    >
+                      <Text style={styles.delimBtnText}>
+                        {segmentoDelim?.pontoFim ? 'Redefinir ponto final no mapa' : 'Delimitar início e fim no mapa'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
 
                 <Text style={styles.fieldLabel}>Impacto no trajeto</Text>
                 <View style={styles.colList}>
@@ -226,17 +304,24 @@ export function OccurrenceModal({
                 <TouchableOpacity
                   style={[styles.primaryBtn, submitting && styles.disabledBtn]}
                   disabled={submitting}
-                  onPress={() =>
+                  onPress={() => {
+                    const escopoNorm = normalizarEscopoGeometria(escopoGeometria, categoria);
+                    const ehSeg = escopoNorm === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
                     onSubmitCreate?.({
                       categoria,
                       classificacao,
                       temporalidade,
+                      escopoGeometria: escopoNorm,
+                      tipoGeometria: ehSeg ? 'LineString' : 'Point',
                       descricao: descricao.trim(),
                       latitude: principal?.latitude ?? coordinate?.lat,
                       longitude: principal?.longitude ?? coordinate?.lon,
                       featureIdPreferido: principal?.featureId ?? featureIdPreferido ?? null,
-                    })
-                  }
+                      pontoFim: ehSeg ? (segmentoDelim?.pontoFim ?? null) : null,
+                      geometria: ehSeg ? (segmentoDelim?.geometria ?? null) : null,
+                      segmentosAfetados: ehSeg ? (segmentoDelim?.segmentosAfetados ?? null) : null,
+                    });
+                  }}
                 >
                   <Text style={styles.primaryBtnText}>
                     {submitting ? 'Registrando…' : 'Registrar na via'}
@@ -603,5 +688,32 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12.5,
     fontWeight: '600',
+  },
+  delimBox: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#5eead4',
+    backgroundColor: '#f0fdfa',
+    borderRadius: 8,
+    padding: 9,
+    gap: 6,
+  },
+  delimInfo: {
+    fontSize: 11.5,
+    color: '#0f766e',
+  },
+  delimBtn: {
+    borderWidth: 1,
+    borderColor: '#0d9488',
+    backgroundColor: '#ffffff',
+    borderRadius: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+  },
+  delimBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0f766e',
   },
 });

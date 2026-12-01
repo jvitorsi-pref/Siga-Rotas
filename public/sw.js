@@ -12,7 +12,7 @@
    esqueleto salvo é usado.
    ========================================================================== */
 
-const CACHE = 'siga-rotas-v22';
+const CACHE = 'siga-rotas-v23';
 
 /** Arquivos do esqueleto do aplicativo. */
 const ESQUELETO = [
@@ -71,6 +71,9 @@ const ESQUELETO = [
   '/campo/repositorioCampo.js',
   '/campo/contratosBackend.js',
   '/campo/syncEngine.js',
+  '/campo/loggerSistema.js',
+  '/campo/ruasNaoOficiais.js',
+  '/campo/pacoteLogs.js',
 ];
 
 self.addEventListener('install', (event) => {

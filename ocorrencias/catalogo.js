@@ -37,6 +37,16 @@ export const ACOES_COLABORATIVAS = Object.freeze({
   CONTESTAR: 'contestar',
 });
 
+export const ESCOPOS_GEOMETRIA_OCORRENCIA = Object.freeze({
+  PONTO: 'ponto',
+  SEGMENTO: 'segmento',
+});
+
+export const TIPOS_GEOMETRIA_OCORRENCIA = Object.freeze({
+  POINT: 'Point',
+  LINE_STRING: 'LineString',
+});
+
 export const CLASSIFICACAO_META = Object.freeze({
   [CLASSIFICACOES.INFORMATIVO]: Object.freeze({
     id: CLASSIFICACOES.INFORMATIVO,
@@ -77,6 +87,7 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
     glifo: '≡',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO,
     ttlHoras: null,
     penalidadeMetros: 220,
     plural: 'escadas',
@@ -91,6 +102,7 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
     glifo: '↗',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO,
     ttlHoras: null,
     penalidadeMetros: 180,
     plural: 'ruas íngremes',
@@ -105,6 +117,7 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
     glifo: '!',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: 7 * 24,
     penalidadeMetros: 180,
     plural: 'locais com animais na via',
@@ -119,6 +132,7 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
     glifo: '≈',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO,
     ttlHoras: null,
     penalidadeMetros: 160,
     plural: 'trechos com terreno irregular',
@@ -133,6 +147,7 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
     glifo: '✕',
     classificacaoPadrao: CLASSIFICACOES.EVITA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: 14 * 24,
     penalidadeMetros: 420,
     plural: 'obstruções de passagem',
@@ -330,3 +345,30 @@ export function validarClassificacao(valor) {
 export function obterClassificacaoMeta(valor) {
   return CLASSIFICACAO_META[valor] || CLASSIFICACAO_META[CLASSIFICACOES.INFORMATIVO];
 }
+
+export function obterEscopoPadraoCategoria(categoriaId) {
+  const cat = obterCategoriaExibicao(categoriaId);
+  if (cat?.escopoPadrao === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  if (cat?.escopoPadrao === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO) {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+  }
+  const id = String(categoriaId || '').trim();
+  if (id === 'escadaria' || id === 'passagem_estreita' || id === 'calcada_inexistente' || id === 'alagamento' || id === 'obra_bloqueio') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+}
+
+export function normalizarEscopoGeometria(valor, categoriaId = null) {
+  const txt = String(valor || '').trim().toLowerCase();
+  if (txt === 'linestring' || txt === 'segmento' || txt === 'trecho' || txt === 'linha') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  if (txt === 'point' || txt === 'ponto' || txt === 'pontual') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+  }
+  return obterEscopoPadraoCategoria(categoriaId);
+}
+

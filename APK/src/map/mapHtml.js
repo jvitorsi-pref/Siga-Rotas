@@ -131,6 +131,8 @@ export const MAP_HTML = `<!DOCTYPE html>
     routeObservations: [],
     occurrences: [],
     occCategoryFilter: null,
+    unofficialStreets: [],
+    draftStreetVertices: [],
     visits: [],
     showOccurrences: true,
     position: null,
@@ -439,9 +441,64 @@ export const MAP_HTML = `<!DOCTYPE html>
       zIndex: 19,
       style: function (feature) {
         var c = corOcorrencia(feature.get('classificacao'));
+        var gType = feature.getGeometry && feature.getGeometry().getType && feature.getGeometry().getType();
+        if (gType === 'Point') {
+          return new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 17,
+              fill: new ol.style.Fill({ color: 'rgba(255,255,255,0.22)' }),
+              stroke: new ol.style.Stroke({ color: c, width: 2.5 })
+            })
+          });
+        }
         return [
           new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.9)', width: 9, lineCap: 'round', lineJoin: 'round' }) }),
           new ol.style.Style({ stroke: new ol.style.Stroke({ color: c, width: 5, lineCap: 'round', lineJoin: 'round' }) })
+        ];
+      }
+    });
+    var unofficialStreetsSource = new ol.source.Vector({ features: [] });
+    var unofficialStreetsLayer = new ol.layer.Vector({
+      source: unofficialStreetsSource,
+      zIndex: 17,
+      style: function (feature, resolution) {
+        var nome = (feature.get && feature.get('nome')) || '';
+        var st = [
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.92)', width: 5.5, lineCap: 'round', lineJoin: 'round' }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#0d9488', width: 3, lineCap: 'round', lineJoin: 'round', lineDash: [8, 5] }) })
+        ];
+        if (nome && resolution < 2.5 && ol.style && ol.style.Text) {
+          st.push(new ol.style.Style({
+            text: new ol.style.Text({
+              text: nome,
+              placement: 'line',
+              font: '600 11px sans-serif',
+              fill: new ol.style.Fill({ color: '#0f766e' }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 3 })
+            })
+          }));
+        }
+        return st;
+      }
+    });
+    var draftStreetSource = new ol.source.Vector({ features: [] });
+    var draftStreetLayer = new ol.layer.Vector({
+      source: draftStreetSource,
+      zIndex: 28,
+      style: function (feature) {
+        var gType = feature.getGeometry && feature.getGeometry().getType && feature.getGeometry().getType();
+        if (gType === 'Point') {
+          return new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 6,
+              fill: new ol.style.Fill({ color: '#0f766e' }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
+            })
+          });
+        }
+        return [
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.9)', width: 6 }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#0d9488', width: 3.2, lineDash: [6, 4] }) })
         ];
       }
     });
@@ -580,12 +637,14 @@ export const MAP_HTML = `<!DOCTYPE html>
       }
     });
 
+    map.addLayer(unofficialStreetsLayer);
     map.addLayer(altRouteLayer);
     map.addLayer(occSegmentLayer);
     map.addLayer(gpsTrailLayer);
     map.addLayer(occLayer);
     map.addLayer(visitLayer);
     map.addLayer(routeObsLayer);
+    map.addLayer(draftStreetLayer);
     map.addLayer(positionAccuracyLayer);
 
     var geojson = new ol.format.GeoJSON({
@@ -645,6 +704,14 @@ export const MAP_HTML = `<!DOCTYPE html>
         });
         if (clicadaAlt && clicadaAlt.get && clicadaAlt.get('altId')) {
           postToRN({ type: 'ALT_ROUTE_CLICK', id: clicadaAlt.get('altId') });
+          return;
+        }
+        var clicadaRua = map.forEachFeatureAtPixel(evt.pixel, function (feat) { return feat; }, {
+          layerFilter: function (layer) { return layer === unofficialStreetsLayer; },
+          hitTolerance: 10
+        });
+        if (clicadaRua && clicadaRua.get && clicadaRua.get('ruaId')) {
+          postToRN({ type: 'UNOFFICIAL_STREET_CLICK', id: clicadaRua.get('ruaId') });
           return;
         }
       }
@@ -790,11 +857,47 @@ export const MAP_HTML = `<!DOCTYPE html>
         var hSegs = msg.segments || [];
         for (var hi = 0; hi < hSegs.length; hi++) {
           var hs = hSegs[hi];
-          if (!hs || !hs.geometry || !hs.geometry.coordinates || hs.geometry.coordinates.length < 2) continue;
+          if (!hs || !hs.geometry) continue;
+          if (hs.geometry.type === 'Point' && Array.isArray(hs.geometry.coordinates) && hs.geometry.coordinates.length >= 2) {
+            occSegmentSource.addFeature(geojson.readFeature({
+              type: 'Feature',
+              properties: { classificacao: hs.classificacao || 'informativo' },
+              geometry: hs.geometry
+            }));
+            continue;
+          }
+          if (!hs.geometry.coordinates || hs.geometry.coordinates.length < 2) continue;
           occSegmentSource.addFeature(geojson.readFeature({
             type: 'Feature',
             properties: { classificacao: hs.classificacao || 'informativo' },
             geometry: hs.geometry
+          }));
+        }
+      } else if (msg.type === 'SET_UNOFFICIAL_STREETS') {
+        state.unofficialStreets = msg.streets || [];
+        unofficialStreetsSource.clear();
+        for (var usi = 0; usi < state.unofficialStreets.length; usi++) {
+          var ust = state.unofficialStreets[usi];
+          if (!ust || !ust.geometria || !Array.isArray(ust.geometria.coordinates) || ust.geometria.coordinates.length < 2) continue;
+          unofficialStreetsSource.addFeature(geojson.readFeature({
+            type: 'Feature',
+            properties: { ruaId: ust.id, nome: ust.nome || '' },
+            geometry: ust.geometria
+          }));
+        }
+      } else if (msg.type === 'SET_DRAFT_STREET') {
+        state.draftStreetVertices = msg.vertices || [];
+        draftStreetSource.clear();
+        var dPts = state.draftStreetVertices;
+        if (dPts.length >= 2) {
+          draftStreetSource.addFeature(geojson.readFeature({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: dPts }
+          }));
+        }
+        for (var dpi = 0; dpi < dPts.length; dpi++) {
+          draftStreetSource.addFeature(new ol.Feature({
+            geometry: new ol.geom.Point(ol.proj.fromLonLat(dPts[dpi]))
           }));
         }
       } else if (msg.type === 'SET_OCCURRENCES') {
@@ -1038,10 +1141,38 @@ export const MAP_HTML = `<!DOCTYPE html>
     }
     ctx.setLineDash([]);
 
-    // Segmentos destacados por ocorrências
+    // Ruas não oficiais registradas localmente (apenas visual/exportação)
+    for (var uri = 0; uri < state.unofficialStreets.length; uri++) {
+      var uItem = state.unofficialStreets[uri];
+      if (!uItem || !uItem.geometria) continue;
+      var uLines = geometryLines(uItem.geometria);
+      for (var ul2 = 0; ul2 < uLines.length; ul2++) {
+        ctx.beginPath(); drawRing(uLines[ul2]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = 5 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([8 * dpr, 5 * dpr]);
+        ctx.beginPath(); drawRing(uLines[ul2]);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 2.8 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Segmentos ou pontos destacados por ocorrências
     for (var hsi = 0; hsi < state.highlightSegments.length; hsi++) {
       var hSeg = state.highlightSegments[hsi];
       if (!hSeg || !hSeg.geometry) continue;
+      if (hSeg.geometry.type === 'Point' && Array.isArray(hSeg.geometry.coordinates)) {
+        var hPt = lonLatToXY(hSeg.geometry.coordinates[0], hSeg.geometry.coordinates[1]);
+        ctx.beginPath();
+        ctx.arc(hPt[0], hPt[1], 16 * dpr, 0, Math.PI * 2);
+        ctx.strokeStyle = corOcorrencia(hSeg.classificacao);
+        ctx.lineWidth = 2.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
       var hLines = geometryLines(hSeg.geometry);
       for (var hl = 0; hl < hLines.length; hl++) {
         ctx.beginPath(); drawRing(hLines[hl]);
@@ -1083,6 +1214,28 @@ export const MAP_HTML = `<!DOCTYPE html>
       }
     }
     ctx.setLineDash([]); ctx.globalAlpha = 1;
+
+    // Rascunho de rua não oficial em desenho
+    if (state.draftStreetVertices && state.draftStreetVertices.length) {
+      if (state.draftStreetVertices.length >= 2) {
+        ctx.setLineDash([6 * dpr, 4 * dpr]);
+        ctx.beginPath(); drawRing(state.draftStreetVertices);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 3 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      for (var dv = 0; dv < state.draftStreetVertices.length; dv++) {
+        var dvPt = lonLatToXY(state.draftStreetVertices[dv][0], state.draftStreetVertices[dv][1]);
+        ctx.beginPath();
+        ctx.arc(dvPt[0], dvPt[1], 5.5 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f766e';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+      }
+    }
 
     // Marcadores
     for (var m = 0; m < state.markers.length; m++) {
@@ -1449,6 +1602,12 @@ export const MAP_HTML = `<!DOCTYPE html>
       draw();
     } else if (msg.type === 'SET_HIGHLIGHT_SEGMENTS') {
       state.highlightSegments = msg.segments || [];
+      draw();
+    } else if (msg.type === 'SET_UNOFFICIAL_STREETS') {
+      state.unofficialStreets = msg.streets || [];
+      draw();
+    } else if (msg.type === 'SET_DRAFT_STREET') {
+      state.draftStreetVertices = msg.vertices || [];
       draw();
     } else if (msg.type === 'SET_OCCURRENCES') {
       state.occurrences = msg.occurrences || [];

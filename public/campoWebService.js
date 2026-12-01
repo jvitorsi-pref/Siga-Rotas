@@ -438,6 +438,93 @@ export function criarServicoCampoWeb({
     return res;
   }
 
+  const STORAGE_KEY_RUAS = 'siga_rotas_ruas_nao_oficiais_v1';
+  const STORAGE_KEY_OCC_LOCAIS = 'siga_rotas_ocorrencias_locais_v1';
+
+  function lerListaLocalStorage(chave) {
+    try {
+      if (typeof globalThis.localStorage?.getItem !== 'function') return null;
+      const raw = globalThis.localStorage.getItem(chave);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return null;
+    }
+  }
+
+  function gravarListaLocalStorage(chave, lista) {
+    try {
+      if (typeof globalThis.localStorage?.setItem !== 'function') return;
+      globalThis.localStorage.setItem(chave, JSON.stringify(lista));
+    } catch {
+      /* ignora quota localStorage */
+    }
+  }
+
+  function removerChaveLocalStorage(chave) {
+    if (typeof globalThis.localStorage?.removeItem !== 'function') return;
+    globalThis.localStorage.removeItem(chave);
+  }
+
+  async function listarRuasNaoOficiais() {
+    if (typeof driverEfetivo.listRuasNaoOficiais === 'function') {
+      try {
+        const lista = await driverEfetivo.listRuasNaoOficiais();
+        if (Array.isArray(lista)) return lista;
+      } catch {
+        /* fallback para localStorage */
+      }
+    }
+    return lerListaLocalStorage(STORAGE_KEY_RUAS) || [];
+  }
+
+  async function salvarRuaNaoOficial(rua) {
+    if (typeof driverEfetivo.putRuaNaoOficial === 'function') {
+      await driverEfetivo.putRuaNaoOficial(rua);
+    }
+    const atuais = (await listarRuasNaoOficiais()).filter((r) => r.id !== rua.id);
+    gravarListaLocalStorage(STORAGE_KEY_RUAS, [rua, ...atuais]);
+    return { ok: true, rua };
+  }
+
+  async function excluirRuaNaoOficial(id) {
+    if (typeof driverEfetivo.deleteRuaNaoOficial === 'function') {
+      await driverEfetivo.deleteRuaNaoOficial(id);
+    }
+    const atuais = (lerListaLocalStorage(STORAGE_KEY_RUAS) || []).filter((r) => r.id !== id);
+    gravarListaLocalStorage(STORAGE_KEY_RUAS, atuais);
+    return { ok: true };
+  }
+
+  async function limparRuasNaoOficiais() {
+    if (typeof driverEfetivo.clearRuasNaoOficiais === 'function') {
+      await driverEfetivo.clearRuasNaoOficiais();
+    }
+    removerChaveLocalStorage(STORAGE_KEY_RUAS);
+    return { ok: true };
+  }
+
+  async function carregarLogsSistema() {
+    if (typeof driverEfetivo.getLogsSistema === 'function') {
+      try {
+        const logs = await driverEfetivo.getLogsSistema();
+        if (Array.isArray(logs)) return logs;
+      } catch {
+        /* fallback */
+      }
+    }
+    return [];
+  }
+
+  async function salvarLogsSistema(logs) {
+    if (typeof driverEfetivo.saveLogsSistema === 'function') {
+      await driverEfetivo.saveLogsSistema(logs);
+      return { ok: true };
+    }
+    return { ok: false };
+  }
+
   async function limparDadosLocais({ forcarInterrupcaoNavegacao = false } = {}) {
     if (execucaoGpsAtiva && !forcarInterrupcaoNavegacao) {
       return {
@@ -451,6 +538,14 @@ export function criarServicoCampoWeb({
     sessaoGpsMemoria = null;
     ultimaExecucaoGpsSessao = null;
     const res = await repositorio.limparDadosLocais();
+    if (typeof driverEfetivo.clearOcorrenciasLocais === 'function') {
+      await driverEfetivo.clearOcorrenciasLocais();
+    }
+    if (typeof driverEfetivo.clearRuasNaoOficiais === 'function') {
+      await driverEfetivo.clearRuasNaoOficiais();
+    }
+    removerChaveLocalStorage(STORAGE_KEY_RUAS);
+    removerChaveLocalStorage(STORAGE_KEY_OCC_LOCAIS);
     await syncEngine.emitirResumo(estaOnline());
     aoMudar();
     return { ok: true, ...res };
@@ -524,6 +619,12 @@ export function criarServicoCampoWeb({
     excluirObservacao,
     excluirRotaSalva,
     limparDadosLocais,
+    listarRuasNaoOficiais,
+    salvarRuaNaoOficial,
+    excluirRuaNaoOficial,
+    limparRuasNaoOficiais,
+    carregarLogsSistema,
+    salvarLogsSistema,
     listarRotasSalvas: (opts) => repositorio.listarRotasSalvas(opts),
     obterRota,
     listarPontosGps,

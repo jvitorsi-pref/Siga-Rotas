@@ -101,6 +101,18 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
     onCancelPickRouteObs,
     onMapPickRouteObs,
     onRouteObservationClick,
+    pickingOccurrenceEnd = false,
+    onCancelPickOccurrenceEnd,
+    onMapPickOccurrenceEnd,
+    unofficialStreets,
+    draftStreetVertices,
+    drawingStreet = false,
+    onStartDrawStreet,
+    onAddStreetVertex,
+    onUndoStreetVertex,
+    onFinishDrawStreet,
+    onCancelDrawStreet,
+    onUnofficialStreetClick,
   },
   ref
 ) {
@@ -141,8 +153,10 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
       ...(highlightSegments !== undefined ? { highlightSegments } : {}),
       ...(gpsTrailGeometry !== undefined ? { gpsTrailGeometry } : {}),
       ...(routeObservations !== undefined ? { routeObservations } : {}),
-      ...(pickingPoint || pickingOccurrence || pickingRouteObs ? { picking: true } : occurrences !== undefined ? { picking: false } : {}) });
-  }, [mapReady, mapSession, visible, bottomInsetPx, modoBaseAtivo, features, markers, routeGeometry, routeSegments, navigationPosition, centerRequest, suppressRouteFit, occurrences, showOccurrences, occCategoryFilter, visitMarkers, altRoutes, highlightSegments, gpsTrailGeometry, routeObservations, pickingPoint, pickingOccurrence, pickingRouteObs]);
+      ...(unofficialStreets !== undefined ? { unofficialStreets } : {}),
+      ...(draftStreetVertices !== undefined ? { draftStreetVertices } : {}),
+      ...(pickingPoint || pickingOccurrence || pickingOccurrenceEnd || pickingRouteObs || drawingStreet ? { picking: true } : occurrences !== undefined ? { picking: false } : {}) });
+  }, [mapReady, mapSession, visible, bottomInsetPx, modoBaseAtivo, features, markers, routeGeometry, routeSegments, navigationPosition, centerRequest, suppressRouteFit, occurrences, showOccurrences, occCategoryFilter, visitMarkers, altRoutes, highlightSegments, gpsTrailGeometry, routeObservations, unofficialStreets, draftStreetVertices, pickingPoint, pickingOccurrence, pickingOccurrenceEnd, pickingRouteObs, drawingStreet]);
 
   useEffect(() => {
     if (modoBaseAtivo === CAMADA_PADRAO) {
@@ -180,13 +194,20 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
       } else if (data.type === 'ALT_ROUTE_CLICK') {
         setOccMenuOpen(false);
         if (onAltRouteClick) onAltRouteClick(data.id);
+      } else if (data.type === 'UNOFFICIAL_STREET_CLICK') {
+        setOccMenuOpen(false);
+        if (onUnofficialStreetClick) onUnofficialStreetClick(data.id);
       } else if (data.type === 'MAP_CLICK') {
         setOccMenuOpen(false);
-        // Com a seleção de ponto, observação ou ocorrência ativa, o toque define o alvo.
-        if (pickingPoint && onMapPickCoordinate) {
+        // Com a seleção de ponto, observação, ocorrência ou desenho de rua ativa, o toque define o alvo.
+        if (drawingStreet && onAddStreetVertex) {
+          onAddStreetVertex({ lon: data.lon, lat: data.lat });
+        } else if (pickingPoint && onMapPickCoordinate) {
           onMapPickCoordinate({ lon: data.lon, lat: data.lat });
         } else if (pickingRouteObs && onMapPickRouteObs) {
           onMapPickRouteObs({ lon: data.lon, lat: data.lat });
+        } else if (pickingOccurrenceEnd && onMapPickOccurrenceEnd) {
+          onMapPickOccurrenceEnd({ lon: data.lon, lat: data.lat });
         } else if (pickingOccurrence && onMapPickOccurrence) {
           onMapPickOccurrence({ lon: data.lon, lat: data.lat });
         } else if (onMapClick) {
@@ -313,6 +334,43 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
           </TouchableOpacity>
         </View>
       )}
+      {!pickingPoint && !pickingRouteObs && !pickingOccurrence && pickingOccurrenceEnd && (
+        <View style={styles.pickBanner}>
+          <Text style={styles.pickBannerText}>
+            Toque no mapa para definir o{' '}
+            <Text style={styles.pickBannerBold}>ponto final do trecho</Text>
+          </Text>
+          <TouchableOpacity style={styles.pickCancelBtn} onPress={onCancelPickOccurrenceEnd}>
+            <Text style={styles.pickCancelText}>Cancelar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+      {drawingStreet && (
+        <View style={styles.streetDrawBanner}>
+          <Text style={styles.streetDrawText}>
+            Desenho de rua: {draftStreetVertices?.length || 0} ponto(s)
+          </Text>
+          <View style={styles.streetDrawBtns}>
+            <TouchableOpacity
+              style={[styles.pickCancelBtn, !(draftStreetVertices?.length > 0) && styles.btnDisabled]}
+              disabled={!(draftStreetVertices?.length > 0)}
+              onPress={onUndoStreetVertex}
+            >
+              <Text style={styles.pickCancelText}>Desfazer ponto</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.streetFinishBtn, !((draftStreetVertices?.length || 0) >= 2) && styles.btnDisabled]}
+              disabled={!((draftStreetVertices?.length || 0) >= 2)}
+              onPress={onFinishDrawStreet}
+            >
+              <Text style={styles.streetFinishText}>Finalizar</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.pickCancelBtn} onPress={onCancelDrawStreet}>
+              <Text style={styles.pickCancelText}>Cancelar</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {occMenuOpen && (
         <TouchableOpacity
@@ -410,6 +468,24 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
           </View>
         )}
 
+        {typeof onStartDrawStreet === 'function' && (
+          <TouchableOpacity
+            style={[styles.streetActionBtn, drawingStreet && styles.streetActionBtnActive]}
+            accessibilityRole="button"
+            accessibilityLabel="Registrar rua não oficial"
+            accessibilityState={{ selected: !!drawingStreet }}
+            onPress={() => {
+              setOccMenuOpen(false);
+              if (drawingStreet) onCancelDrawStreet?.();
+              else onStartDrawStreet();
+            }}
+          >
+            <Text style={[styles.streetActionBtnText, drawingStreet && styles.controlBtnTextActive]}>
+              Registrar rua
+            </Text>
+          </TouchableOpacity>
+        )}
+
         {(typeof onStartPickOccurrence === 'function' || typeof onToggleOccurrences === 'function') && (
           <TouchableOpacity
             style={[styles.iconControlBtn, (pickingOccurrence || occMenuOpen) && styles.controlBtnActive]}
@@ -486,6 +562,10 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
                 <View style={styles.legendRow}>
                   <View style={[styles.swatchLine, { backgroundColor: COLORS.axisUnofficial }]} />
                   <Text style={styles.legendText}>Eixo não oficializado</Text>
+                </View>
+                <View style={styles.legendRow}>
+                  <View style={[styles.swatchLine, { backgroundColor: '#0d9488' }]} />
+                  <Text style={styles.legendText}>Rua não oficial (local)</Text>
                 </View>
                 <View style={styles.legendRow}>
                   <View style={[styles.swatchRoute, { backgroundColor: COLORS.route }]} />
@@ -979,5 +1059,67 @@ const styles = StyleSheet.create({
   legendText: {
     color: COLORS.textSecondary,
     fontSize: 11,
+  },
+  streetActionBtn: {
+    backgroundColor: '#f0fdfa',
+    borderColor: '#0d9488',
+    borderWidth: 1,
+    borderRadius: 7,
+    height: 36,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  streetActionBtnActive: {
+    backgroundColor: '#0d9488',
+    borderColor: '#0f766e',
+  },
+  streetActionBtnText: {
+    color: '#0f766e',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  streetDrawBanner: {
+    position: 'absolute',
+    top: 50,
+    left: 12,
+    right: 58,
+    backgroundColor: 'rgba(255, 255, 255, 0.98)',
+    borderColor: '#0d9488',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    gap: 6,
+    elevation: 6,
+  },
+  streetDrawText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0f766e',
+  },
+  streetDrawBtns: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  streetFinishBtn: {
+    backgroundColor: '#0d9488',
+    borderRadius: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+  },
+  streetFinishText: {
+    color: '#ffffff',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  btnDisabled: {
+    opacity: 0.45,
   },
 });

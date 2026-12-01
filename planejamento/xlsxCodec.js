@@ -550,7 +550,11 @@ export function exportarPlanilhaVisitasXlsx(
       Number.isInteger(Number(ordemBruta)) && Number(ordemBruta) >= 1
         ? Number(ordemBruta)
         : null;
-    const ultimaVisitaEm = v?.ultimaVisitaEm || p.ultimaVisitaEm || null;
+    const ultimaVisitaEm =
+      v?.ultimaVisitaEm ||
+      (visitado && v?.concluidaEm ? formatarDataIsoDia(v.concluidaEm) : null) ||
+      p.ultimaVisitaEm ||
+      null;
     const prioridade =
       v?.prioridadeCronograma ||
       p.prioridadeCronograma ||
@@ -575,11 +579,15 @@ export function exportarPlanilhaVisitasXlsx(
     };
   });
 
-  const filtrados = apenasNaoVisitados
-    ? consolidados.filter((item) => !item.visitado)
-    : consolidados;
+  // Preserva todos os registros da base territorial importada em ambos os modos:
+  // "Exportar não visitados" mantém os visitados com visitado=SIM e ultima_visita
+  // atualizada, ordenando os não visitados (visitado=NÃO) no topo da planilha.
+  const filtrados = consolidados.slice();
 
   filtrados.sort((a, b) => {
+    if (apenasNaoVisitados && a.visitado !== b.visitado) {
+      return a.visitado ? 1 : -1;
+    }
     const aPendPlan = !a.visitado && a.ordemPlanejamento != null ? 0 : !a.visitado ? 1 : 2;
     const bPendPlan = !b.visitado && b.ordemPlanejamento != null ? 0 : !b.visitado ? 1 : 2;
     if (aPendPlan !== bPendPlan) return aPendPlan - bPendPlan;
@@ -659,7 +667,12 @@ export function exportarPlanilhaVisitasXlsx(
 
   const abaResumo = [
     ['Campo', 'Valor'],
-    ['Tipo de exportação', apenasNaoVisitados ? 'Somente não visitados (NÃO)' : 'Planilha completa atualizada'],
+    [
+      'Tipo de exportação',
+      apenasNaoVisitados
+        ? 'Base completa atualizada (não visitados priorizados)'
+        : 'Planilha completa atualizada',
+    ],
     ['Total de pacientes no ciclo', consolidados.length],
     ['Registros neste arquivo', filtrados.length],
     ['Planejados pendentes (com ordem)', totalPlanejadosPendentes],

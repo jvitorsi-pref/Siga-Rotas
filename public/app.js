@@ -52,7 +52,24 @@ import {
   CATEGORIAS_OCORRENCIA,
   CLASSIFICACAO_META,
   CLASSIFICACOES,
+  ESCOPOS_GEOMETRIA_OCORRENCIA,
+  normalizarEscopoGeometria,
+  obterEscopoPadraoCategoria,
 } from '../ocorrencias/catalogo.js';
+import {
+  ehOcorrenciaPontual,
+  exportarOcorrenciasGeoJson,
+} from '../ocorrencias/regras.js';
+import {
+  criarLoggerSistema,
+  limparUrlParaLog,
+} from '../campo/loggerSistema.js';
+import {
+  calcularExtensaoLinhaMetros,
+  criarRegistroRuaNaoOficial,
+  exportarRuasNaoOficiaisGeoJson,
+} from '../campo/ruasNaoOficiais.js';
+import { montarPacoteDiagnosticoLogs } from '../campo/pacoteLogs.js';
 import {
   PERIODOS_PLANEJAMENTO,
   STATUS_VISITA,
@@ -107,11 +124,70 @@ import {
 (function () {
   'use strict';
 
+  let persistenciaLogsBridge = { carregar: null, salvar: null };
+  const logger = criarLoggerSistema({
+    plataforma: 'web',
+    versaoApp: '1.0.0',
+    syncStorage: (() => {
+      try {
+        return window.localStorage;
+      } catch {
+        return null;
+      }
+    })(),
+    carregarPersistido: async () =>
+      persistenciaLogsBridge.carregar ? persistenciaLogsBridge.carregar() : [],
+    salvarPersistido: async (logs) => {
+      if (persistenciaLogsBridge.salvar) await persistenciaLogsBridge.salvar(logs);
+    },
+  });
+
+  window.addEventListener('error', (ev) => {
+    logger.error('sistema', 'erro_global', ev?.message || 'Erro inesperado no navegador.', ev?.error || ev?.message, {
+      arquivo: ev?.filename ? limparUrlParaLog(ev.filename) : null,
+      linha: ev?.lineno || null,
+    });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    logger.error('sistema', 'promise_rejeitada', 'Promessa não tratada no navegador.', ev?.reason || 'Rejeição desconhecida');
+  });
+  window.addEventListener('pagehide', () => {
+    void logger.flush();
+  });
+
   // Adaptador Servidor / WebForms-IIS: preserva todas as chamadas fetch('/api/...')
   // transparentemente — usa o backend Node quando disponível ou executa o motor
   // puro (core/) com o snapshot local quando aberto em iframe estático no IIS.
   const clienteRede = criarClienteRede();
-  const fetch = (url, init) => clienteRede.fetchApi(url, init);
+  const fetch = async (url, init) => {
+    const t0 = Date.now();
+    try {
+      const res = await clienteRede.fetchApi(url, init);
+      if (res && !res.ok && res.status >= 500) {
+        logger.error('rede', 'http_erro_servidor', `Resposta HTTP ${res.status}`, null, {
+          endpoint: limparUrlParaLog(url),
+          metodo: init?.method || 'GET',
+          status: res.status,
+          duracaoMs: Date.now() - t0,
+        });
+      } else if (res && !res.ok && res.status >= 400 && res.status !== 404) {
+        logger.warn('rede', 'http_aviso_cliente', `Resposta HTTP ${res.status}`, {
+          endpoint: limparUrlParaLog(url),
+          metodo: init?.method || 'GET',
+          status: res.status,
+          duracaoMs: Date.now() - t0,
+        });
+      }
+      return res;
+    } catch (err) {
+      logger.error('rede', 'falha_requisicao', 'Falha de rede na requisição HTTP.', err, {
+        endpoint: limparUrlParaLog(url),
+        metodo: init?.method || 'GET',
+        duracaoMs: Date.now() - t0,
+      });
+      throw err;
+    }
+  };
 
   const ol = window.ol;
   const appEl = document.querySelector('.app');
@@ -187,7 +263,12 @@ import {
     rotaSelecionadaId: null,
     comparacaoAlternativas: null,
     pickingOccurrence: false,
+    pickingOccurrenceEnd: false,
     pickingRouteObs: false,
+    drawingStreet: false,
+    draftStreetVertices: [],
+    ruasNaoOficiais: [],
+    ruaSelecionada: null,
     ocorrenciaSelecionada: null,
     rascunhoOcorrencia: null,
     rascunhoCampoObs: null,
@@ -301,6 +382,10 @@ import {
     occSegSelectWrap: $('#occ-seg-select-wrap'),
     occSegSelect: $('#occ-seg-select'),
     occCats: $('#occ-cats'),
+    occEscopoRow: $('#occ-escopo-row'),
+    occDelimBox: $('#occ-delim-box'),
+    occDelimInfo: $('#occ-delim-info'),
+    occDelimBtn: $('#occ-delim-btn'),
     occClassifs: $('#occ-classifs'),
     occDesc: $('#occ-desc'),
     occFormErro: $('#occ-form-erro'),
@@ -316,6 +401,37 @@ import {
     occActConfirmar: $('#occ-act-confirmar'),
     occActResolver: $('#occ-act-resolver'),
     occActContestar: $('#occ-act-contestar'),
+    streetDrawBtn: $('#street-draw-btn'),
+    streetDrawBanner: $('#street-draw-banner'),
+    streetDrawStatus: $('#street-draw-status'),
+    streetDrawUndo: $('#street-draw-undo'),
+    streetDrawFinish: $('#street-draw-finish'),
+    streetDrawCancel: $('#street-draw-cancel'),
+    streetModal: $('#street-modal'),
+    streetModalFechar: $('#street-modal-fechar'),
+    streetModalCancelar: $('#street-modal-cancelar'),
+    streetForm: $('#street-form'),
+    streetMetaInfo: $('#street-meta-info'),
+    streetNomeInput: $('#street-nome-input'),
+    streetObsInput: $('#street-obs-input'),
+    streetFormErro: $('#street-form-erro'),
+    streetModalSalvar: $('#street-modal-salvar'),
+    streetDetailModal: $('#street-detail-modal'),
+    streetDetailFechar: $('#street-detail-fechar'),
+    streetDetailTitulo: $('#street-detail-titulo'),
+    streetDetailMeta: $('#street-detail-meta'),
+    streetDetailObs: $('#street-detail-obs'),
+    streetDetailExport: $('#street-detail-export'),
+    streetDetailDelete: $('#street-detail-delete'),
+    ruasBox: $('#ruas-nao-oficiais-box'),
+    ruasCount: $('#ruas-nao-oficiais-count'),
+    ruasLista: $('#ruas-nao-oficiais-lista'),
+    ruasExportGeoJsonBtn: $('#ruas-export-geojson-btn'),
+    logsBox: $('#logs-sistema-box'),
+    logsCount: $('#logs-sistema-count'),
+    logsResumo: $('#logs-sistema-resumo'),
+    logsExportZipBtn: $('#logs-export-zip-btn'),
+    logsExportFeedback: $('#logs-export-feedback'),
     campoSyncPill: $('#campo-sync-pill'),
     campoSyncTexto: $('#campo-sync-texto'),
     campoSyncRetry: $('#campo-sync-retry'),
@@ -435,6 +551,9 @@ import {
     });
     if (persistir) {
       salvarPreferenciaCamadaSync(proximo, window.localStorage);
+      logger.info('mapa', 'camada_base_alterada', `Mapa base alterado para ${proximo}.`, {
+        camada: proximo,
+      });
     }
     return proximo;
   }
@@ -616,21 +735,101 @@ import {
     ],
   });
 
-  // ── Camada de destaque do trecho com ocorrência ────────────────────────
+  // ── Camada de destaque do trecho ou ponto com ocorrência ──────────────
   const occSegmentHighlightSource = new ol.source.Vector({ features: [] });
   const occSegmentHighlightLayer = new ol.layer.Vector({
     source: occSegmentHighlightSource,
     zIndex: 19,
     style: (feature) => {
       const est = estiloClassificacao(feature.get('classificacao'));
+      const tipo = feature.getGeometry()?.getType?.();
+      if (tipo === 'Point') {
+        return new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: 17,
+            fill: new ol.style.Fill({ color: corComAlfa(est.cor, 0.14) }),
+            stroke: new ol.style.Stroke({ color: corComAlfa(est.cor, 0.72), width: 2.5 }),
+          }),
+        });
+      }
       return new ol.style.Style({
         stroke: new ol.style.Stroke({
-          color: corComAlfa(est.cor, 0.55),
+          color: corComAlfa(est.cor, 0.58),
           width: 8,
           lineCap: 'round',
           lineJoin: 'round',
         }),
       });
+    },
+  });
+
+  // ── Camada de ruas/passagens não oficiais registradas localmente ───────
+  const ruasNaoOficiaisSource = new ol.source.Vector({ features: [] });
+  const ruasNaoOficiaisLayer = new ol.layer.Vector({
+    source: ruasNaoOficiaisSource,
+    zIndex: 17,
+    style: (feature, resolution) => {
+      const nome = feature.get('nome') || '';
+      const estilos = [
+        new ol.style.Style({
+          stroke: new ol.style.Stroke({
+            color: 'rgba(255,255,255,0.92)',
+            width: 5.5,
+            lineCap: 'round',
+            lineJoin: 'round',
+          }),
+        }),
+        new ol.style.Style({
+          stroke: new ol.style.Stroke({
+            color: '#0d9488',
+            width: 3,
+            lineCap: 'round',
+            lineJoin: 'round',
+            lineDash: [8, 5],
+          }),
+        }),
+      ];
+      if (nome && resolution < 2.5) {
+        estilos.push(
+          new ol.style.Style({
+            text: new ol.style.Text({
+              text: nome,
+              placement: 'line',
+              font: '600 11px sans-serif',
+              fill: new ol.style.Fill({ color: '#0f766e' }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 3 }),
+            }),
+          }),
+        );
+      }
+      return estilos;
+    },
+  });
+
+  // ── Camada temporária de traçado (desenho de rua não oficial) ──────────
+  const draftStreetSource = new ol.source.Vector({ features: [] });
+  const draftStreetLayer = new ol.layer.Vector({
+    source: draftStreetSource,
+    zIndex: 28,
+    style: (feature) => {
+      const tipo = feature.getGeometry()?.getType?.();
+      if (tipo === 'Point') {
+        return new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: 6,
+            fill: new ol.style.Fill({ color: '#0f766e' }),
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 }),
+          }),
+        });
+      }
+      return [
+        new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.9)', width: 6 }),
+        }),
+        new ol.style.Style({
+          stroke: new ol.style.Stroke({ color: '#0d9488', width: 3.2, lineDash: [6, 4] }),
+        }),
+      ];
     },
   });
 
@@ -876,6 +1075,7 @@ import {
   // a casca fica ABAIXO do núcleo da rede, e ambos abaixo da rota
   map.addLayer(axisCasingLayer);
   map.addLayer(axisLayer);
+  map.addLayer(ruasNaoOficiaisLayer);
   map.addLayer(altRouteLayer);
   map.addLayer(occSegmentHighlightLayer);
   map.addLayer(routeLayer);
@@ -883,6 +1083,7 @@ import {
   map.addLayer(occClusterLayer);
   map.addLayer(visitLayer);
   map.addLayer(routeObsLayer);
+  map.addLayer(draftStreetLayer);
   map.addLayer(currentLocLayer);
   map.addLayer(markerLayer);
 
@@ -1254,15 +1455,52 @@ import {
     }
   }
 
-  /* ─────────────── Seleção no mapa ─────────────── */
+  /* ─────────────── Seleção no mapa & Traçado ─────────────── */
+
+  function ehModoSelecaoMapaAtivo() {
+    return Boolean(
+      state.picking ||
+      state.pickingOccurrence ||
+      state.pickingOccurrenceEnd ||
+      state.pickingRouteObs ||
+      state.drawingStreet,
+    );
+  }
+
+  function atualizarCursorSelecaoMapa() {
+    const ativo = ehModoSelecaoMapaAtivo();
+    if (els.map) {
+      els.map.classList.toggle('map--picking', ativo);
+    }
+    try {
+      const target = map.getTargetElement();
+      if (target) {
+        target.style.cursor = ativo ? 'crosshair' : '';
+      }
+    } catch {
+      // ignora se mapa ainda não montado
+    }
+    if (
+      !state.picking &&
+      !state.pickingOccurrence &&
+      !state.pickingOccurrenceEnd &&
+      !state.pickingRouteObs &&
+      els.pickBanner
+    ) {
+      els.pickBanner.hidden = true;
+    }
+  }
 
   function startPicking(id) {
     stopPickingOccurrence();
+    stopPickingOccurrenceEnd({ cancelarModal: false });
+    stopPickingRouteObs();
+    cancelarDesenhoRua();
     state.picking = id;
     const ponto = state.lista.pontos.find((p) => p.id === id);
     els.pickLabel.textContent = ponto ? ponto.rotulo.toLowerCase() : 'ponto';
     els.pickBanner.hidden = false;
-    els.map.classList.add('map--picking');
+    atualizarCursorSelecaoMapa();
     document.querySelectorAll('.pick').forEach((b) => {
       b.classList.toggle('active', b.dataset.pick === id);
     });
@@ -1271,16 +1509,15 @@ import {
 
   function stopPicking() {
     state.picking = null;
-    if (!state.pickingOccurrence && !state.pickingRouteObs) {
-      els.pickBanner.hidden = true;
-      els.map.classList.remove('map--picking');
-    }
+    atualizarCursorSelecaoMapa();
     document.querySelectorAll('.pick').forEach((b) => b.classList.remove('active'));
   }
 
   function startPickingOccurrence() {
     stopPicking();
+    stopPickingOccurrenceEnd({ cancelarModal: false });
     stopPickingRouteObs();
+    cancelarDesenhoRua();
     fecharDetalheOcorrencia();
     if (els.occPopover) els.occPopover.hidden = true;
     if (els.occMenuBtn) {
@@ -1291,20 +1528,40 @@ import {
     state.pickingOccurrence = true;
     els.pickLabel.textContent = 'local da ocorrência na via';
     els.pickBanner.hidden = false;
-    els.map.classList.add('map--picking');
+    atualizarCursorSelecaoMapa();
     if (els.btnNovaOcorrencia) els.btnNovaOcorrencia.disabled = true;
-    setStatus('Clique no trecho da via no mapa para registrar uma ocorrência.', 'busy');
+    setStatus('Clique no trecho ou ponto da via no mapa para registrar uma ocorrência.', 'busy');
   }
 
   function stopPickingOccurrence() {
     state.pickingOccurrence = false;
     if (els.occMenuBtn) els.occMenuBtn.classList.remove('is-active');
     if (els.occMapAdd) els.occMapAdd.classList.remove('is-picking');
-    if (!state.picking && !state.pickingRouteObs) {
-      els.pickBanner.hidden = true;
-      els.map.classList.remove('map--picking');
-    }
+    atualizarCursorSelecaoMapa();
     if (els.btnNovaOcorrencia) els.btnNovaOcorrencia.disabled = false;
+  }
+
+  function startPickingOccurrenceEnd() {
+    if (!state.rascunhoOcorrencia) return;
+    stopPicking();
+    stopPickingOccurrence();
+    stopPickingRouteObs();
+    cancelarDesenhoRua();
+    state.pickingOccurrenceEnd = true;
+    if (els.occModal) els.occModal.hidden = true;
+    els.pickLabel.textContent = 'ponto final do trecho da ocorrência';
+    els.pickBanner.hidden = false;
+    atualizarCursorSelecaoMapa();
+    setStatus('Clique no mapa para definir o ponto final do trecho afetado.', 'busy');
+  }
+
+  function stopPickingOccurrenceEnd({ reabrirModal = false } = {}) {
+    state.pickingOccurrenceEnd = false;
+    atualizarCursorSelecaoMapa();
+    if (reabrirModal && state.rascunhoOcorrencia && els.occModal) {
+      els.occModal.hidden = false;
+      atualizarResumoDelimitacaoModal();
+    }
   }
 
   function startPickingRouteObs() {
@@ -1315,28 +1572,137 @@ import {
     }
     stopPicking();
     stopPickingOccurrence();
+    stopPickingOccurrenceEnd({ cancelarModal: false });
+    cancelarDesenhoRua();
     state.pickingRouteObs = true;
     els.pickLabel.textContent = 'ponto da observação na rota';
     els.pickBanner.hidden = false;
-    els.map.classList.add('map--picking');
+    atualizarCursorSelecaoMapa();
     setStatus('Clique no mapa para posicionar a observação vinculada à rota.', 'busy');
   }
 
   function stopPickingRouteObs() {
     state.pickingRouteObs = false;
-    if (!state.picking && !state.pickingOccurrence) {
-      els.pickBanner.hidden = true;
-      els.map.classList.remove('map--picking');
+    atualizarCursorSelecaoMapa();
+  }
+
+  function renderizarRascunhoRuaMapa() {
+    draftStreetSource.clear();
+    const pts = state.draftStreetVertices || [];
+    if (!pts.length) return;
+    const coords3857 = pts.map((p) => ol.proj.fromLonLat(p));
+    if (coords3857.length >= 2) {
+      draftStreetSource.addFeature(
+        new ol.Feature({ geometry: new ol.geom.LineString(coords3857) }),
+      );
+    }
+    for (const c of coords3857) {
+      draftStreetSource.addFeature(new ol.Feature({ geometry: new ol.geom.Point(c) }));
     }
   }
 
-  els.pickCancel.addEventListener('click', () => {
+  function atualizarBannerDesenhoRua() {
+    if (!els.streetDrawBanner) return;
+    const ativo = Boolean(state.drawingStreet);
+    els.streetDrawBanner.hidden = !ativo;
+    if (els.streetDrawBtn) {
+      els.streetDrawBtn.classList.toggle('is-active', ativo);
+      els.streetDrawBtn.setAttribute('aria-pressed', ativo ? 'true' : 'false');
+    }
+    if (!ativo) return;
+    const qtd = state.draftStreetVertices.length;
+    const metros = qtd >= 2 ? Math.round(calcularExtensaoLinhaMetros(state.draftStreetVertices)) : 0;
+    if (els.streetDrawStatus) {
+      els.streetDrawStatus.textContent =
+        qtd === 0
+          ? 'Desenho de rua: clique no mapa para adicionar pontos (0)'
+          : qtd === 1
+            ? '1 ponto marcado — adicione mais 1 ou mais pontos'
+            : `${qtd} pontos marcados (${metros} m) — clique no mapa ou finalize`;
+    }
+    if (els.streetDrawUndo) els.streetDrawUndo.disabled = qtd === 0;
+    if (els.streetDrawFinish) els.streetDrawFinish.disabled = qtd < 2;
+  }
+
+  function iniciarDesenhoRua() {
     stopPicking();
     stopPickingOccurrence();
+    stopPickingOccurrenceEnd({ cancelarModal: false });
+    stopPickingRouteObs();
+    fecharDetalheOcorrencia();
+    fecharDetalheRuaNaoOficial();
+    state.drawingStreet = true;
+    state.draftStreetVertices = [];
+    renderizarRascunhoRuaMapa();
+    atualizarBannerDesenhoRua();
+    atualizarCursorSelecaoMapa();
+    setStatus('Desenho de rua não oficial ativo: clique no mapa para marcar os pontos.', 'busy');
+    logger.info('ruas_nao_oficiais', 'iniciar_desenho', 'Modo de desenho de rua não oficial iniciado.');
+  }
+
+  function desfazerPontoRua() {
+    if (!state.drawingStreet || !state.draftStreetVertices.length) return;
+    state.draftStreetVertices.pop();
+    renderizarRascunhoRuaMapa();
+    atualizarBannerDesenhoRua();
+  }
+
+  function cancelarDesenhoRua() {
+    const estavaAtivo = state.drawingStreet || state.draftStreetVertices.length > 0;
+    state.drawingStreet = false;
+    state.draftStreetVertices = [];
+    renderizarRascunhoRuaMapa();
+    atualizarBannerDesenhoRua();
+    atualizarCursorSelecaoMapa();
+    if (estavaAtivo) {
+      setStatus('Desenho de rua não oficial cancelado.', 'idle');
+    }
+  }
+
+  function finalizarDesenhoRua() {
+    if (!state.drawingStreet || state.draftStreetVertices.length < 2) {
+      setStatus('Marque pelo menos 2 pontos no mapa para registrar a rua.', 'err');
+      return;
+    }
+    state.drawingStreet = false;
+    atualizarBannerDesenhoRua();
+    atualizarCursorSelecaoMapa();
+    abrirModalRuaNaoOficial();
+  }
+
+  els.pickCancel.addEventListener('click', () => {
+    const estavaDelim = state.pickingOccurrenceEnd;
+    stopPicking();
+    stopPickingOccurrence();
+    stopPickingOccurrenceEnd({ reabrirModal: estavaDelim });
     stopPickingRouteObs();
   });
 
+  if (els.streetDrawBtn) {
+    els.streetDrawBtn.addEventListener('click', () => {
+      if (state.drawingStreet) cancelarDesenhoRua();
+      else iniciarDesenhoRua();
+    });
+  }
+  if (els.streetDrawUndo) els.streetDrawUndo.addEventListener('click', desfazerPontoRua);
+  if (els.streetDrawFinish) els.streetDrawFinish.addEventListener('click', finalizarDesenhoRua);
+  if (els.streetDrawCancel) els.streetDrawCancel.addEventListener('click', cancelarDesenhoRua);
+
   map.on('click', async (evt) => {
+    if (state.drawingStreet) {
+      const lonLat = ol.proj.toLonLat(evt.coordinate);
+      state.draftStreetVertices.push([Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))]);
+      renderizarRascunhoRuaMapa();
+      atualizarBannerDesenhoRua();
+      return;
+    }
+
+    if (state.pickingOccurrenceEnd) {
+      const lonLat = ol.proj.toLonLat(evt.coordinate);
+      await concluirDelimitacaoTrechoOcorrencia(lonLat[1], lonLat[0]);
+      return;
+    }
+
     if (state.pickingRouteObs) {
       const lonLat = ol.proj.toLonLat(evt.coordinate);
       stopPickingRouteObs();
@@ -1391,9 +1757,9 @@ import {
     if (framed) state.userMoved = true;
   });
 
-  // Clique em marcador/cluster de ocorrência, visita planejada, rota alternativa ou trecho da rota
+  // Clique em marcador/cluster de ocorrência, visita planejada, rua não oficial, rota alternativa ou trecho da rota
   map.on('click', (evt) => {
-    if (state.picking || state.pickingOccurrence || state.pickingRouteObs) return;
+    if (ehModoSelecaoMapaAtivo()) return;
 
     // 0. Visita / paciente no mapa (planejado, recomendado/base ou sugerido)
     const visitFeat = map.forEachFeatureAtPixel(
@@ -1441,6 +1807,20 @@ import {
       }
     }
 
+    // 1.5 Rua / passagem não oficial registrada localmente
+    const ruaFeat = map.forEachFeatureAtPixel(
+      evt.pixel,
+      (f) => f,
+      { layerFilter: (l) => l === ruasNaoOficiaisLayer, hitTolerance: 8 },
+    );
+    if (ruaFeat && ruaFeat.get('ruaId')) {
+      const rua = state.ruasNaoOficiais.find((r) => r.id === ruaFeat.get('ruaId'));
+      if (rua) {
+        abrirDetalheRuaNaoOficial(rua);
+        return;
+      }
+    }
+
     // 2. Rota alternativa esmaecida: clique direto no mapa alterna a rota ativa
     if (state.rotasDisponiveis.length > 1) {
       const altFeat = map.forEachFeatureAtPixel(
@@ -1471,7 +1851,7 @@ import {
   });
 
   map.on('pointermove', (evt) => {
-    if (!state.picking && !state.pickingOccurrence && !state.pickingRouteObs) {
+    if (!ehModoSelecaoMapaAtivo()) {
       let clicavel = map.hasFeatureAtPixel(evt.pixel, {
         layerFilter: (l) => l === visitLayer,
         hitTolerance: 10,
@@ -1480,6 +1860,12 @@ import {
         clicavel = map.hasFeatureAtPixel(evt.pixel, {
           layerFilter: (l) => l === occClusterLayer,
           hitTolerance: 6,
+        });
+      }
+      if (!clicavel) {
+        clicavel = map.hasFeatureAtPixel(evt.pixel, {
+          layerFilter: (l) => l === ruasNaoOficiaisLayer,
+          hitTolerance: 8,
         });
       }
       if (!clicavel && state.rotasDisponiveis.length > 1) {
@@ -1569,6 +1955,11 @@ import {
       const emFallback = Boolean(meta.fallbackActive || originMode !== 'wfs' || warnings.length);
       loadDiagnostics();
       loadOcorrencias();
+      logger.info('mapa', 'rede_carregada', `Rede viária carregada (${features.length} eixos).`, {
+        eixos: features.length,
+        origem: originMode || 'desconhecida',
+        fallback: emFallback,
+      });
       setStatus(
         'Rede pronta (' +
           features.length.toLocaleString('pt-BR') +
@@ -1581,6 +1972,9 @@ import {
         emFallback ? 'err' : 'ok',
       );
     } catch (err) {
+      logger.warn('mapa', 'rede_falha_servidor', 'Falha ao obter rede do servidor; tentando cache local.', {
+        erro: err?.message || String(err),
+      });
       try {
         const cache = await campoWeb.carregarCacheRede();
         const cachedFeatures = cache?.featureCollection?.features;
@@ -1602,6 +1996,9 @@ import {
               framed = true;
             }
           }
+          logger.info('mapa', 'rede_carregada_cache', 'Rede viária carregada do cache offline.', {
+            eixos: cachedFeatures.length,
+          });
           setStatus(
             'Modo offline: rede viária em cache (' +
               cachedFeatures.length.toLocaleString('pt-BR') +
@@ -1610,9 +2007,10 @@ import {
           );
           return;
         }
-      } catch {
-        /* fallback ao erro original se o cache local também falhar */
+      } catch (cacheErr) {
+        logger.error('armazenamento', 'rede_cache_falha', 'Falha ao ler cache local da rede viária.', cacheErr);
       }
+      logger.error('mapa', 'rede_carregamento_falha', 'Não foi possível carregar a rede viária.', err);
       setStatus('Falha ao carregar a rede: ' + err.message, 'err');
     }
   }
@@ -1743,7 +2141,6 @@ import {
     const items = Array.isArray(lista) ? lista : [];
     if (!items.length) return;
     const eixos = axisSource.getFeatures();
-    if (!eixos.length) return;
 
     const vistos = new Set();
     for (const item of items) {
@@ -1752,11 +2149,39 @@ import {
       const lat = occ.localizacao?.latitude ?? item.latitude;
       const lon = occ.localizacao?.longitude ?? item.longitude;
       const classif = occ.classificacao || item.classificacao || CLASSIFICACOES.INFORMATIVO;
-      if (fid == null) continue;
-      const chave = `${fid}:${Math.round((lat || 0) * 1e5)}:${Math.round((lon || 0) * 1e5)}`;
+      const ehPontual = ehOcorrenciaPontual(occ);
+      const chave = `${fid || 'pt'}:${ehPontual ? 'P' : 'L'}:${Math.round((lat || 0) * 1e5)}:${Math.round((lon || 0) * 1e5)}`;
       if (vistos.has(chave)) continue;
       vistos.add(chave);
 
+      if (ehPontual) {
+        if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lon))) {
+          occSegmentHighlightSource.addFeature(
+            new ol.Feature({
+              geometry: new ol.geom.Point(ol.proj.fromLonLat([Number(lon), Number(lat)])),
+              classificacao: classif,
+            }),
+          );
+        }
+        continue;
+      }
+
+      if (
+        occ.geometria?.type === 'LineString' &&
+        Array.isArray(occ.geometria.coordinates) &&
+        occ.geometria.coordinates.length >= 2
+      ) {
+        occSegmentHighlightSource.addFeature(
+          toOlFeature({
+            type: 'Feature',
+            geometry: occ.geometria,
+            properties: { classificacao: classif },
+          }),
+        );
+        continue;
+      }
+
+      if (fid == null || !eixos.length) continue;
       const cand = eixos.filter((f) => Number(f.get('ID')) === Number(fid));
       if (!cand.length) continue;
       let melhor = cand[0];
@@ -1844,6 +2269,40 @@ import {
     }
   }
 
+  function atualizarResumoDelimitacaoModal() {
+    const rasc = state.rascunhoOcorrencia;
+    if (!rasc) return;
+    const escopo = normalizarEscopoGeometria(rasc.escopoGeometria, rasc.categoria);
+    document.querySelectorAll('input[name="occ_escopo"]').forEach((r) => {
+      r.checked = r.value === escopo;
+    });
+    if (els.occDelimBox) {
+      els.occDelimBox.hidden = escopo !== ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+    }
+    if (els.occDelimInfo) {
+      if (rasc.pontoFim && rasc.geometriaDelim) {
+        const m = Number.isFinite(Number(rasc.extensaoMetros)) ? Math.round(Number(rasc.extensaoMetros)) : null;
+        els.occDelimInfo.textContent = m != null
+          ? `Trecho delimitado: ${m} m entre os dois pontos marcados.`
+          : 'Trecho delimitado entre ponto inicial e ponto final.';
+      } else {
+        els.occDelimInfo.textContent = 'Trecho inteiro da via associado (ou delimite ponto final no mapa).';
+      }
+    }
+    destacarSegmentosOcorrencias([
+      {
+        featureId: rasc.principal.featureId,
+        latitude: rasc.principal.latitude,
+        longitude: rasc.principal.longitude,
+        classificacao: rasc.classificacao,
+        categoria: rasc.categoria,
+        escopoGeometria: escopo,
+        tipoGeometria: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO ? 'Point' : 'LineString',
+        geometria: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO ? rasc.geometriaDelim : null,
+      },
+    ]);
+  }
+
   async function iniciarRegistroOcorrenciaEm(lat, lon) {
     setStatus('Identificando o trecho da via…', 'busy');
     try {
@@ -1859,6 +2318,7 @@ import {
       }
 
       const catPadrao = CATEGORIAS_OCORRENCIA[0];
+      const escopoPadrao = obterEscopoPadraoCategoria(catPadrao.id);
       state.rascunhoOcorrencia = {
         latitude: lat,
         longitude: lon,
@@ -1867,6 +2327,11 @@ import {
         temRuasProximas: !!data.temRuasProximas,
         categoria: catPadrao.id,
         classificacao: catPadrao.classificacaoPadrao,
+        escopoGeometria: escopoPadrao,
+        pontoFim: null,
+        geometriaDelim: null,
+        segmentosAfetados: null,
+        extensaoMetros: null,
       };
       atualizarBoxSegmentoModal(data.principal, data.candidatos, data.temRuasProximas);
       renderizarOpcoesModalOcorrencia(catPadrao.id, catPadrao.classificacaoPadrao);
@@ -1879,17 +2344,52 @@ import {
         els.occFormErro.textContent = '';
       }
       if (els.occModal) els.occModal.hidden = false;
-      destacarSegmentosOcorrencias([
-        {
-          featureId: data.principal.featureId,
-          latitude: data.principal.latitude,
-          longitude: data.principal.longitude,
-          classificacao: catPadrao.classificacaoPadrao,
-        },
-      ]);
+      atualizarResumoDelimitacaoModal();
       setStatus('Trecho identificado: ' + data.principal.logradouro + '.', 'idle');
     } catch (err) {
+      logger.error('ocorrencias', 'identificar_trecho_falha', 'Falha ao identificar trecho da via.', err);
       setStatus('Falha ao identificar trecho da via: ' + err.message, 'err');
+    }
+  }
+
+  async function concluirDelimitacaoTrechoOcorrencia(latFim, lonFim) {
+    const rasc = state.rascunhoOcorrencia;
+    if (!rasc) {
+      stopPickingOccurrenceEnd({ reabrirModal: false });
+      return;
+    }
+    setStatus('Calculando trecho delimitado na via…', 'busy');
+    try {
+      const res = await fetch('/api/ocorrencias/segmento', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          latitude: rasc.principal.latitude,
+          longitude: rasc.principal.longitude,
+          pontoFim: { latitude: latFim, longitude: lonFim },
+          featureIdPreferido: rasc.principal.featureId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.principal) {
+        setStatus(data?.message || 'Não foi possível delimitar o trecho até o ponto selecionado.', 'err');
+        stopPickingOccurrenceEnd({ reabrirModal: true });
+        return;
+      }
+      rasc.pontoFim = {
+        latitude: data.pontoFim?.latitude ?? latFim,
+        longitude: data.pontoFim?.longitude ?? lonFim,
+      };
+      rasc.geometriaDelim = data.geometria || null;
+      rasc.segmentosAfetados = data.segmentosAfetados || null;
+      rasc.extensaoMetros = data.extensaoMetros ?? null;
+      rasc.escopoGeometria = ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+      stopPickingOccurrenceEnd({ reabrirModal: true });
+      setStatus('Trecho delimitado para a ocorrência.', 'ok');
+    } catch (err) {
+      logger.error('ocorrencias', 'delimitar_trecho_falha', 'Falha ao delimitar trecho da ocorrência.', err);
+      stopPickingOccurrenceEnd({ reabrirModal: true });
+      setStatus('Falha ao delimitar trecho: ' + err.message, 'err');
     }
   }
 
@@ -2094,6 +2594,7 @@ import {
   function solicitarLocalizacaoAtualWeb() {
     fecharMenuOcorrencias();
     if (typeof navigator === 'undefined' || !navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+      logger.warn('gps', 'geolocalizacao_indisponivel', 'Geolocalização não suportada neste navegador.');
       setStatus('Geolocalização não suportada neste navegador ou contexto.', 'err');
       return;
     }
@@ -2112,6 +2613,7 @@ import {
         const longitude = geo?.coords?.longitude;
         const precisao = geo?.coords?.accuracy ?? null;
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+          logger.warn('gps', 'posicao_invalida', 'Posição GPS inválida retornada pelo navegador.');
           setStatus('Não foi possível interpretar sua posição GPS.', 'err');
           return;
         }
@@ -2122,6 +2624,9 @@ import {
         }
         centralizarNoPontoComInset(longitude, latitude, 17);
         const precTxt = Number.isFinite(precisao) ? ` (±${Math.round(precisao)} m)` : '';
+        logger.info('gps', 'localizacao_obtida', 'Localização atual obtida via GPS.', {
+          precisaoM: Number.isFinite(precisao) ? Math.round(precisao) : null,
+        });
         setStatus(`Mapa centralizado na sua localização atual${precTxt}.`, 'ok');
       },
       (err) => {
@@ -2133,6 +2638,7 @@ import {
         if (err?.code === 1) msg = 'Permissão de localização negada. Libere o acesso ao GPS no navegador.';
         else if (err?.code === 2) msg = 'GPS ou sinal de localização indisponível no momento.';
         else if (err?.code === 3) msg = 'Tempo esgotado ao buscar o sinal GPS atual.';
+        logger.error('gps', 'localizacao_erro', msg, err, { code: err?.code ?? null });
         setStatus(msg, 'err');
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 },
@@ -2183,19 +2689,15 @@ import {
       );
       if (!chosen) return;
       state.rascunhoOcorrencia.principal = chosen;
+      state.rascunhoOcorrencia.pontoFim = null;
+      state.rascunhoOcorrencia.geometriaDelim = null;
+      state.rascunhoOcorrencia.segmentosAfetados = null;
       atualizarBoxSegmentoModal(
         chosen,
         state.rascunhoOcorrencia.candidatos,
         state.rascunhoOcorrencia.temRuasProximas,
       );
-      destacarSegmentosOcorrencias([
-        {
-          featureId: chosen.featureId,
-          latitude: chosen.latitude,
-          longitude: chosen.longitude,
-          classificacao: state.rascunhoOcorrencia.classificacao,
-        },
-      ]);
+      atualizarResumoDelimitacaoModal();
     });
   }
 
@@ -2207,10 +2709,39 @@ import {
       if (!cat) return;
       state.rascunhoOcorrencia.categoria = cat.id;
       state.rascunhoOcorrencia.classificacao = cat.classificacaoPadrao;
+      state.rascunhoOcorrencia.escopoGeometria = obterEscopoPadraoCategoria(cat.id);
+      if (state.rascunhoOcorrencia.escopoGeometria !== ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
+        state.rascunhoOcorrencia.pontoFim = null;
+        state.rascunhoOcorrencia.geometriaDelim = null;
+        state.rascunhoOcorrencia.segmentosAfetados = null;
+      }
       renderizarOpcoesModalOcorrencia(cat.id, cat.classificacaoPadrao);
       document.querySelectorAll('input[name="occ_temp"]').forEach((r) => {
         r.checked = r.value === cat.temporalidadePadrao;
       });
+      atualizarResumoDelimitacaoModal();
+    });
+  }
+
+  if (els.occEscopoRow) {
+    els.occEscopoRow.addEventListener('change', (ev) => {
+      if (ev.target?.name !== 'occ_escopo' || !state.rascunhoOcorrencia) return;
+      state.rascunhoOcorrencia.escopoGeometria = normalizarEscopoGeometria(
+        ev.target.value,
+        state.rascunhoOcorrencia.categoria,
+      );
+      if (state.rascunhoOcorrencia.escopoGeometria !== ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
+        state.rascunhoOcorrencia.pontoFim = null;
+        state.rascunhoOcorrencia.geometriaDelim = null;
+        state.rascunhoOcorrencia.segmentosAfetados = null;
+      }
+      atualizarResumoDelimitacaoModal();
+    });
+  }
+
+  if (els.occDelimBtn) {
+    els.occDelimBtn.addEventListener('click', () => {
+      startPickingOccurrenceEnd();
     });
   }
 
@@ -2229,14 +2760,21 @@ import {
       const rasc = state.rascunhoOcorrencia;
       const classifEl = els.occForm.querySelector('input[name="occ_classif"]:checked');
       const tempEl = els.occForm.querySelector('input[name="occ_temp"]:checked');
+      const escopoEl = els.occForm.querySelector('input[name="occ_escopo"]:checked');
+      const escopo = normalizarEscopoGeometria(escopoEl?.value || rasc.escopoGeometria, rasc.categoria);
       const payload = {
         categoria: rasc.categoria,
         classificacao: classifEl ? classifEl.value : rasc.classificacao,
         temporalidade: tempEl ? tempEl.value : 'temporaria',
+        escopoGeometria: escopo,
+        tipoGeometria: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO ? 'Point' : 'LineString',
         descricao: els.occDesc ? els.occDesc.value : '',
         latitude: rasc.principal.latitude,
         longitude: rasc.principal.longitude,
         featureIdPreferido: rasc.principal.featureId,
+        pontoFim: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO ? rasc.pontoFim : null,
+        geometria: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO ? rasc.geometriaDelim : null,
+        segmentosAfetados: escopo === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO ? rasc.segmentosAfetados : null,
         usuarioId: state.usuarioId,
       };
       if (els.occModalSalvar) els.occModalSalvar.disabled = true;
@@ -2248,6 +2786,10 @@ import {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
+          logger.warn('ocorrencias', 'criar_ocorrencia_validacao', data?.message || 'Erro ao salvar ocorrência.', {
+            categoria: payload.categoria,
+            escopo,
+          });
           if (els.occFormErro) {
             els.occFormErro.hidden = false;
             els.occFormErro.textContent = data?.message || 'Não foi possível salvar a ocorrência.';
@@ -2257,11 +2799,17 @@ import {
         fecharModalRegistroOcorrencia();
         await loadOcorrencias();
         if (data.ocorrencia) abrirDetalheOcorrencia(data.ocorrencia);
+        logger.info('ocorrencias', 'ocorrencia_criada', 'Ocorrência registrada no mapa.', {
+          id: data.ocorrencia?.id,
+          categoria: payload.categoria,
+          escopoGeometria: escopo,
+        });
         setStatus('Ocorrência registrada em ' + (data.ocorrencia?.localizacao?.logradouro || 'trecho da via') + '.', 'ok');
         if (podeCalcular(state.lista).ok && state.rotaAtual) {
           calculate(state.modo);
         }
       } catch (err) {
+        logger.error('ocorrencias', 'criar_ocorrencia_falha', 'Falha ao salvar ocorrência.', err);
         if (els.occFormErro) {
           els.occFormErro.hidden = false;
           els.occFormErro.textContent = 'Falha ao salvar: ' + err.message;
@@ -2536,6 +3084,11 @@ import {
     state.rotasDisponiveis = rotas;
     state.rotaSelecionadaId = data.rotaSelecionadaId || rotas[0].id;
     state.comparacaoAlternativas = data.comparacaoAlternativas || null;
+    logger.info('rotas', 'rota_calculada', `Rota calculada (${rotas.length} opção(ões)).`, {
+      opcoes: rotas.length,
+      distanciaM: Math.round(Number(rotas[0]?.distanceMeters ?? rotas[0]?.distance ?? 0)),
+      modo: state.modo,
+    });
     selecionarRotaAlternativa(state.rotaSelecionadaId);
   }
 
@@ -3984,6 +4537,309 @@ import {
     });
   }
 
+  /* ─────────────── Ruas / passagens não oficiais locais ─────────────── */
+
+  function baixarArquivoTextoWeb(conteudo, nomeArquivo, mimeType) {
+    const blob = new Blob([conteudo], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nomeArquivo;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function baixarBytesBinariosWeb(bytes, nomeArquivo, mimeType = 'application/zip') {
+    const blob = new Blob([bytes], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nomeArquivo;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderizarRuasNaoOficiais() {
+    ruasNaoOficiaisSource.clear();
+    const lista = Array.isArray(state.ruasNaoOficiais) ? state.ruasNaoOficiais : [];
+    for (const rua of lista) {
+      const coords = rua?.geometria?.coordinates;
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      const feat = toOlFeature({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: coords },
+        properties: { ruaId: rua.id, nome: rua.nome },
+      });
+      feat.setId(rua.id);
+      ruasNaoOficiaisSource.addFeature(feat);
+    }
+
+    if (els.ruasCount) els.ruasCount.textContent = String(lista.length);
+    if (els.ruasExportGeoJsonBtn) els.ruasExportGeoJsonBtn.hidden = lista.length === 0;
+    if (!els.ruasLista) return;
+    if (!lista.length) {
+      els.ruasLista.innerHTML =
+        '<p class="campo-vazio">Nenhuma rua não oficial registrada localmente.</p>';
+      return;
+    }
+    els.ruasLista.innerHTML = lista
+      .map((r) => {
+        const dt = formatarDataHoraPtBr(r.dataRegistro);
+        return (
+          '<div class="saved-route-item" data-rua-id="' + escapeHtml(r.id) + '">' +
+          '<div class="saved-route-item__top">' +
+          '<b>' + escapeHtml(r.nome) + '</b>' +
+          '<span class="campo-badge" style="color:#0f766e;border-color:#5eead4;background:#f0fdfa">' +
+          Math.round(Number(r.extensaoMetros) || 0) + ' m</span>' +
+          '</div>' +
+          '<div class="saved-route-item__meta">' + escapeHtml(dt) +
+          (r.observacao ? ' · ' + escapeHtml(r.observacao) : '') + '</div>' +
+          '<div class="saved-route-item__acoes">' +
+          '<button type="button" class="mini" data-rua-acao="focar">Ver no mapa</button>' +
+          '<button type="button" class="mini" data-rua-acao="exportar">Exportar GeoJSON</button>' +
+          '<button type="button" class="mini mini--danger" data-rua-acao="excluir">Excluir</button>' +
+          '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  async function carregarRuasNaoOficiais() {
+    try {
+      const lista = await campoWeb.listarRuasNaoOficiais();
+      state.ruasNaoOficiais = Array.isArray(lista) ? lista : [];
+      renderizarRuasNaoOficiais();
+    } catch (err) {
+      logger.error('ruas_nao_oficiais', 'carregar_falha', 'Falha ao carregar ruas não oficiais locais.', err);
+    }
+  }
+
+  function abrirModalRuaNaoOficial() {
+    if (!els.streetModal) return;
+    const pts = state.draftStreetVertices || [];
+    const extM = Math.round(calcularExtensaoLinhaMetros(pts));
+    if (els.streetMetaInfo) {
+      els.streetMetaInfo.textContent =
+        `${pts.length} vértice(s) · extensão estimada de ${extM} m. Salva localmente apenas para visualização e exportação GeoJSON.`;
+    }
+    if (els.streetNomeInput) els.streetNomeInput.value = '';
+    if (els.streetObsInput) els.streetObsInput.value = '';
+    if (els.streetFormErro) {
+      els.streetFormErro.hidden = true;
+      els.streetFormErro.textContent = '';
+    }
+    els.streetModal.hidden = false;
+    setTimeout(() => els.streetNomeInput?.focus?.(), 30);
+  }
+
+  function fecharModalRuaNaoOficial({ limparRascunho = true } = {}) {
+    if (els.streetModal) els.streetModal.hidden = true;
+    if (limparRascunho) {
+      state.draftStreetVertices = [];
+      renderizarRascunhoRuaMapa();
+    }
+  }
+
+  function abrirDetalheRuaNaoOficial(rua) {
+    if (!rua || !els.streetDetailModal) return;
+    state.ruaSelecionada = rua;
+    if (els.streetDetailTitulo) els.streetDetailTitulo.textContent = rua.nome;
+    if (els.streetDetailMeta) {
+      els.streetDetailMeta.textContent =
+        `${Math.round(Number(rua.extensaoMetros) || 0)} m · registrada em ${formatarDataHoraPtBr(rua.dataRegistro)} · origem ${rua.origem || 'web'}`;
+    }
+    if (els.streetDetailObs) {
+      els.streetDetailObs.textContent = rua.observacao || 'Registro local apenas visual/exportação (não altera o grafo oficial).';
+    }
+    els.streetDetailModal.hidden = false;
+  }
+
+  function fecharDetalheRuaNaoOficial() {
+    state.ruaSelecionada = null;
+    if (els.streetDetailModal) els.streetDetailModal.hidden = true;
+  }
+
+  function exportarRuasGeoJsonWeb(lista, nomeArquivo = 'ruas_nao_oficiais.geojson') {
+    const fc = exportarRuasNaoOficiaisGeoJson(lista);
+    baixarArquivoTextoWeb(JSON.stringify(fc, null, 2), nomeArquivo, 'application/geo+json;charset=utf-8');
+    logger.info('ruas_nao_oficiais', 'exportar_geojson', `GeoJSON exportado (${fc.features.length} rua(s)).`, {
+      quantidade: fc.features.length,
+    });
+    setStatus(`Arquivo ${nomeArquivo} exportado (${fc.features.length} via(s)).`, 'ok');
+  }
+
+  if (els.streetModalFechar) els.streetModalFechar.addEventListener('click', () => fecharModalRuaNaoOficial());
+  if (els.streetModalCancelar) els.streetModalCancelar.addEventListener('click', () => fecharModalRuaNaoOficial());
+  if (els.streetDetailFechar) els.streetDetailFechar.addEventListener('click', fecharDetalheRuaNaoOficial);
+
+  if (els.streetForm) {
+    els.streetForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const nome = String(els.streetNomeInput?.value || '').trim();
+      const obs = String(els.streetObsInput?.value || '').trim();
+      const resCriacao = criarRegistroRuaNaoOficial({
+        nome,
+        observacao: obs,
+        coordenadas: state.draftStreetVertices,
+        origem: 'web',
+      });
+      if (!resCriacao.ok) {
+        logger.warn('ruas_nao_oficiais', 'validacao_rua_falhou', resCriacao.message);
+        if (els.streetFormErro) {
+          els.streetFormErro.hidden = false;
+          els.streetFormErro.textContent = resCriacao.message;
+        }
+        return;
+      }
+      if (els.streetModalSalvar) els.streetModalSalvar.disabled = true;
+      try {
+        await campoWeb.salvarRuaNaoOficial(resCriacao.registro);
+        fecharModalRuaNaoOficial({ limparRascunho: true });
+        await carregarRuasNaoOficiais();
+        logger.info('ruas_nao_oficiais', 'rua_salva', 'Rua/passagem não oficial registrada localmente.', {
+          id: resCriacao.registro.id,
+          extensaoMetros: resCriacao.registro.extensaoMetros,
+        });
+        setStatus(`Rua não oficial "${resCriacao.registro.nome}" salva localmente.`, 'ok');
+      } catch (err) {
+        logger.error('ruas_nao_oficiais', 'salvar_rua_falha', 'Falha ao salvar rua não oficial.', err);
+        if (els.streetFormErro) {
+          els.streetFormErro.hidden = false;
+          els.streetFormErro.textContent = err?.message || 'Não foi possível salvar a rua no dispositivo.';
+        }
+      } finally {
+        if (els.streetModalSalvar) els.streetModalSalvar.disabled = false;
+      }
+    });
+  }
+
+  if (els.streetDetailExport) {
+    els.streetDetailExport.addEventListener('click', () => {
+      if (!state.ruaSelecionada) return;
+      exportarRuasGeoJsonWeb([state.ruaSelecionada], 'ruas_nao_oficiais.geojson');
+    });
+  }
+
+  if (els.streetDetailDelete) {
+    els.streetDetailDelete.addEventListener('click', async () => {
+      const rua = state.ruaSelecionada;
+      if (!rua) return;
+      const confirmado = await pedirConfirmacaoCampo({
+        titulo: 'Excluir rua não oficial',
+        mensagem: `Deseja excluir localmente "${rua.nome}"?`,
+        alerta: 'O traçado local será removido do mapa e da exportação GeoJSON.',
+        rotuloConfirmar: 'Excluir rua',
+      });
+      if (!confirmado) return;
+      try {
+        await campoWeb.excluirRuaNaoOficial(rua.id);
+        fecharDetalheRuaNaoOficial();
+        await carregarRuasNaoOficiais();
+        logger.info('ruas_nao_oficiais', 'rua_excluida', 'Rua não oficial removida localmente.', { id: rua.id });
+        setStatus(`Rua "${rua.nome}" removida localmente.`, 'ok');
+      } catch (err) {
+        logger.error('ruas_nao_oficiais', 'excluir_rua_falha', 'Falha ao excluir rua não oficial.', err);
+        setStatus(err?.message || 'Não foi possível excluir a rua não oficial.', 'err');
+      }
+    });
+  }
+
+  if (els.ruasExportGeoJsonBtn) {
+    els.ruasExportGeoJsonBtn.addEventListener('click', () => {
+      if (!state.ruasNaoOficiais.length) return;
+      exportarRuasGeoJsonWeb(state.ruasNaoOficiais, 'ruas_nao_oficiais.geojson');
+    });
+  }
+
+  if (els.ruasLista) {
+    els.ruasLista.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-rua-acao]');
+      const card = ev.target.closest('[data-rua-id]');
+      if (!btn || !card) return;
+      const rua = state.ruasNaoOficiais.find((r) => r.id === card.dataset.ruaId);
+      if (!rua) return;
+      const acao = btn.dataset.ruaAcao;
+      if (acao === 'focar') {
+        const feat = ruasNaoOficiaisSource.getFeatureById(rua.id);
+        if (feat) {
+          const ext = feat.getGeometry().getExtent();
+          if (!isEmpty(ext)) map.getView().fit(ext, { padding: [80, 80, 80, 80], duration: 400, maxZoom: 18 });
+        }
+        abrirDetalheRuaNaoOficial(rua);
+      } else if (acao === 'exportar') {
+        exportarRuasGeoJsonWeb([rua], 'ruas_nao_oficiais.geojson');
+      } else if (acao === 'excluir') {
+        state.ruaSelecionada = rua;
+        els.streetDetailDelete?.click();
+      }
+    });
+  }
+
+  /* ─────────────── Logs locais e exportação de diagnóstico ─────────────── */
+
+  function renderizarPainelLogs() {
+    const resumo = logger.resumo();
+    if (els.logsCount) els.logsCount.textContent = String(resumo.total);
+    if (els.logsResumo) {
+      els.logsResumo.textContent =
+        resumo.total === 0
+          ? 'Nenhum evento registrado nesta sessão.'
+          : `${resumo.total} evento(s) · ${resumo.erros} erro(s) · ${resumo.avisos} aviso(s)`;
+    }
+  }
+
+  persistenciaLogsBridge = {
+    carregar: () => campoWeb.carregarLogsSistema(),
+    salvar: (logs) => campoWeb.salvarLogsSistema(logs),
+  };
+  logger.subscribe(renderizarPainelLogs);
+
+  if (els.logsExportZipBtn) {
+    els.logsExportZipBtn.addEventListener('click', async () => {
+      els.logsExportZipBtn.disabled = true;
+      try {
+        await logger.flush();
+        const logs = logger.listar();
+        const ruasGeoJson = exportarRuasNaoOficiaisGeoJson(state.ruasNaoOficiais);
+        const ocorrenciasGeoJson = exportarOcorrenciasGeoJson(state.ocorrencias);
+        const pacote = montarPacoteDiagnosticoLogs({
+          logs,
+          plataforma: 'web',
+          versaoApp: '1.0.0',
+          ruasNaoOficiaisGeoJson: ruasGeoJson,
+          ocorrenciasGeoJson,
+        });
+        baixarBytesBinariosWeb(pacote.zipBytes, pacote.nomeArquivo, 'application/zip');
+        logger.info('logs', 'exportar_pacote_zip', `Pacote de diagnóstico exportado (${pacote.nomeArquivo}).`, {
+          totalLogs: logs.length,
+          ruasIncluidas: ruasGeoJson.features.length,
+          ocorrenciasIncluidas: ocorrenciasGeoJson.features.length,
+        });
+        if (els.logsExportFeedback) {
+          els.logsExportFeedback.hidden = false;
+          els.logsExportFeedback.className = 'gpx-feedback gpx-feedback--ok';
+          els.logsExportFeedback.textContent = `Pacote ${pacote.nomeArquivo} baixado (${pacote.arquivos.length} arquivo(s)).`;
+        }
+        setStatus(`Pacote de logs ${pacote.nomeArquivo} exportado.`, 'ok');
+      } catch (err) {
+        logger.error('logs', 'exportar_pacote_falha', 'Falha ao gerar pacote ZIP de logs.', err);
+        if (els.logsExportFeedback) {
+          els.logsExportFeedback.hidden = false;
+          els.logsExportFeedback.className = 'gpx-feedback gpx-feedback--err';
+          els.logsExportFeedback.textContent = 'Falha ao exportar logs: ' + (err?.message || 'erro desconhecido');
+        }
+        setStatus('Falha ao gerar pacote de logs.', 'err');
+      } finally {
+        els.logsExportZipBtn.disabled = false;
+      }
+    });
+  }
+
   if (els.campoLimparDadosLocais) {
     els.campoLimparDadosLocais.addEventListener('click', async () => {
       const navAtiva = !!(navUI?.estado?.ativo);
@@ -4005,25 +4861,50 @@ import {
           'Todos os percursos GPS gravados e pontos de trilha locais;',
           'Todas as observações de campo e históricos locais;',
           'Todas as ocorrências locais (cache offline, alertas e marcadores na tela);',
+          'Todas as ruas/passagens não oficiais registradas localmente;',
           'Registros temporários e fila pendente de sincronização local.',
         ],
         alerta:
-          'Ação irreversível nos dados locais deste dispositivo. Suas preferências do trajeto, configurações, identificação e dados já existentes no servidor remoto serão preservados.',
+          'Ação irreversível nos dados locais deste dispositivo. Suas preferências do trajeto, configurações, identificação e planejamento de visitas serão preservados.',
         rotuloConfirmar: 'Limpar dados locais',
       });
       if (!confirmado) return;
 
+      const falhas = [];
       try {
         if (navAtiva && navUI) {
           navUI.aoCalcularRota();
         }
-        await campoWeb.limparDadosLocais({ forcarInterrupcaoNavegacao: true });
-        clienteRede.limparOcorrenciasLocais?.();
+        try {
+          await campoWeb.limparDadosLocais({ forcarInterrupcaoNavegacao: true });
+        } catch (err) {
+          falhas.push('armazenamento local (' + (err?.message || 'erro') + ')');
+        }
+        try {
+          clienteRede.limparOcorrenciasLocais?.();
+        } catch (err) {
+          falhas.push('cache de ocorrências (' + (err?.message || 'erro') + ')');
+        }
+
+        const modoRede = await clienteRede.resolverModo();
+        if (modoRede?.modo === 'servidor') {
+          try {
+            const resLimpar = await fetch('/api/ocorrencias/limpar', { method: 'POST' });
+            if (!resLimpar.ok) {
+              falhas.push(`servidor local HTTP ${resLimpar.status}`);
+            }
+          } catch (err) {
+            falhas.push('servidor local (' + (err?.message || 'falha de rede') + ')');
+          }
+        }
+
         routeSource.clear();
         gpsTrailSource.clear();
         routeObsSource.clear();
         altRouteSource.clear();
         occSegmentHighlightSource.clear();
+        ruasNaoOficiaisSource.clear();
+        draftStreetSource.clear();
         pontosTrilhaAoVivo = [];
         state.rotaAtual = null;
         state.rotaPlanejadaOriginal = null;
@@ -4032,10 +4913,19 @@ import {
         state.rotaSelecionadaId = null;
         state.comparacaoAlternativas = null;
         state.ocorrencias = [];
+        state.ruasNaoOficiais = [];
+        state.draftStreetVertices = [];
+        state.drawingStreet = false;
         stopPickingOccurrence();
+        stopPickingOccurrenceEnd({ reabrirModal: false });
+        atualizarBannerDesenhoRua();
+        atualizarCursorSelecaoMapa();
         fecharModalRegistroOcorrencia();
         fecharDetalheOcorrencia();
+        fecharModalRuaNaoOficial();
+        fecharDetalheRuaNaoOficial();
         renderizarOcorrenciasMapa();
+        renderizarRuasNaoOficiais();
         limparFeedbackGpx();
         limparFeedbackSaveOffline();
         if (els.exportGpx) els.exportGpx.hidden = true;
@@ -4059,8 +4949,16 @@ import {
         if (els.resultBlock) els.resultBlock.hidden = true;
         atualizarLegenda([]);
         await renderizarRotasSalvasCampo();
-        setStatus('Dados locais limpos (preferências e configurações preservadas).', 'ok');
+        if (falhas.length) {
+          const msgFalha = 'Limpeza concluída parcialmente com falhas em: ' + falhas.join('; ');
+          logger.error('limpeza', 'limpar_dados_parcial', msgFalha, null, { falhas });
+          setStatus(msgFalha, 'err');
+        } else {
+          logger.info('limpeza', 'limpar_dados_locais', 'Dados locais permanentes removidos (preferências preservadas).');
+          setStatus('Dados locais limpos permanentemente (preferências e configurações preservadas).', 'ok');
+        }
       } catch (err) {
+        logger.error('limpeza', 'limpar_dados_falha', 'Não foi possível limpar os dados locais.', err);
         setStatus(err?.message || 'Não foi possível limpar os dados locais.', 'err');
       }
     });
@@ -4900,8 +5798,12 @@ import {
       try {
         const bytes = exportarPlanilhaVisitasXlsx(state.planoVisitas, { apenasNaoVisitados: false });
         baixarBytesXlsxWeb(bytes, 'visitas-completo-siga.xlsx');
+        logger.info('excel', 'exportar_completo', 'Planilha completa exportada.', {
+          registros: state.planoVisitas.pacientes.length,
+        });
         mostrarFeedbackVisitas('Planilha completa visitas-completo-siga.xlsx exportada.', 'ok');
       } catch (err) {
+        logger.error('excel', 'exportar_completo_falha', 'Falha ao exportar planilha completa.', err);
         mostrarFeedbackVisitas('Falha ao exportar planilha completa: ' + err.message, 'err');
       }
     });
@@ -4913,9 +5815,16 @@ import {
       try {
         const bytes = exportarPlanilhaVisitasXlsx(state.planoVisitas, { apenasNaoVisitados: true });
         baixarBytesXlsxWeb(bytes, 'visitas-nao-visitados-siga.xlsx');
-        mostrarFeedbackVisitas('Planilha de pendentes visitas-nao-visitados-siga.xlsx exportada.', 'ok');
+        logger.info('excel', 'exportar_nao_visitados', 'Planilha atualizada (não visitados + visitados preservados) exportada.', {
+          registros: state.planoVisitas.pacientes.length,
+        });
+        mostrarFeedbackVisitas(
+          'Planilha visitas-nao-visitados-siga.xlsx exportada com toda a base territorial e não visitados priorizados.',
+          'ok',
+        );
       } catch (err) {
-        mostrarFeedbackVisitas('Falha ao exportar pendentes: ' + err.message, 'err');
+        logger.error('excel', 'exportar_nao_visitados_falha', 'Falha ao exportar planilha.', err);
+        mostrarFeedbackVisitas('Falha ao exportar planilha: ' + err.message, 'err');
       }
     });
   }
@@ -5341,12 +6250,17 @@ import {
     occSource,
     occClusterSource,
     occSegmentHighlightSource,
+    ruasNaoOficiaisSource,
+    draftStreetSource,
     currentLocSource,
     visitSource,
     markerSource,
     setSheetState,
     solicitarLocalizacaoAtualWeb,
     campo: campoWeb,
+    logger,
+    iniciarDesenhoRua,
+    exportarRuasGeoJsonWeb,
     // ganchos usados pela interface de navegação ativa
     showRoute,
     desenharRota,
@@ -5486,7 +6400,11 @@ import {
   atualizarLegenda();
   setStatus('Carregando a rede viária…', 'busy');
   void campoWeb.inicializar().then(async () => {
+    await logger.inicializar();
+    logger.info('sistema', 'inicializacao_web', 'Aplicação SIGA-Rotas inicializada.');
+    renderizarPainelLogs();
     await renderizarRotasSalvasCampo();
+    await carregarRuasNaoOficiais();
     await verificarRecuperacaoGpsCampo();
     await carregarPlanejamentoWeb();
     if (navigator.onLine !== false) void campoWeb.sincronizarPendentes();

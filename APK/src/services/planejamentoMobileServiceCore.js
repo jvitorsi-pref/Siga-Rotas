@@ -172,7 +172,10 @@ export async function exportarPlanilhaVisitasMobileCore({
     bytes,
     nomeArquivo,
     mensagemCancelado: 'Exportação da planilha cancelada.',
-    mensagemSucesso: (nome, pasta) => `Planilha ${nome} salva em "${pasta}".`,
+    mensagemSucesso: (nome, pasta) =>
+      apenasNaoVisitados
+        ? `Planilha ${nome} salva em "${pasta}" com toda a base territorial e não visitados priorizados.`
+        : `Planilha ${nome} salva em "${pasta}".`,
     opcoes,
   });
 }
