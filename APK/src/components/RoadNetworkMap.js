@@ -30,6 +30,7 @@ import { criarSincronizacaoMapa } from '../map/mapSync.js';
 import { MAP_HTML } from '../map/mapHtml.js';
 import { CAMADA_PADRAO, CAMADA_SATELITE, opcoesCamadasBase, normalizarCamadaBase } from '../map/camadaBase.js';
 import { CATEGORIAS_OCORRENCIA } from '../ocorrencias/catalogo.js';
+import { OccurrenceCategoryIcon } from './OccurrenceCategoryIcon.js';
 const MAP_SOURCE = { html: MAP_HTML };
 
 function WarningIcon({ active = false }) {
@@ -308,7 +309,7 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
       {!mapReady && (
         <View style={styles.loadingOverlay}>
           <ActivityIndicator size="large" color={COLORS.accent} />
-          <Text style={styles.loadingText}>Inicializando mapa cartográfico…</Text>
+          <Text style={styles.loadingText}>Preparando o mapa…</Text>
         </View>
       )}
 
@@ -442,8 +443,13 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
                         style={[styles.occCategoryChip, ativa && styles.occCategoryChipActive]}
                         onPress={() => onChangeOccCategoryFilter(ativa ? null : cat.id)}
                       >
+                        <OccurrenceCategoryIcon
+                          categoriaId={cat.id}
+                          size={12}
+                          color={ativa ? '#ffffff' : (cat.cor || COLORS.accent)}
+                        />
                         <Text style={[styles.occCategoryChipText, ativa && styles.occCategoryChipTextActive]}>
-                          {cat.icone} {cat.rotulo}
+                          {cat.rotulo}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -544,11 +550,11 @@ export const RoadNetworkMap = forwardRef(function RoadNetworkMap(
               >
                 <View style={styles.legendRow}>
                   <View style={[styles.swatchLine, { backgroundColor: COLORS.axis }]} />
-                  <Text style={styles.legendText}>Eixo viário oficial</Text>
+                  <Text style={styles.legendText}>Rua oficial</Text>
                 </View>
                 <View style={styles.legendRow}>
                   <View style={[styles.swatchLine, { backgroundColor: COLORS.axisUnofficial }]} />
-                  <Text style={styles.legendText}>Eixo não oficializado</Text>
+                  <Text style={styles.legendText}>Rua não oficializada</Text>
                 </View>
                 <View style={styles.legendRow}>
                   <View style={[styles.swatchLine, { backgroundColor: '#0d9488' }]} />
@@ -1013,8 +1019,11 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   occCategoryChip: {
-    paddingVertical: 3,
-    paddingHorizontal: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: COLORS.border,

@@ -409,7 +409,7 @@ test('APK mapa e componentes UI: seleção 1-clique, fluxo pontual de 5 passos, 
   });
   const streetText = coletarTextos(streetTree).join(' ');
   assert.match(streetText, /Adicionar rua não oficial/);
-  assert.match(streetText, /5\s+vértice\(s\) preservados/);
+  assert.match(streetText, /5\s+ponto\(s\) do traçado/);
   assert.match(streetText, /Escolher outra/);
 
   const secTree = UnofficialStreetsAndLogsSection({

@@ -20,7 +20,7 @@ export const LIMITE_MAX_REGISTROS_LOG = 800;
 export const LIMITE_MAX_BYTES_LOG = 512 * 1024;
 
 const CHAVES_SENSIVEIS_RE =
-  /paciente|cpf|rg|cns|telefone|celular|email|senha|password|token|secret|authorization|cookie|apikey|api_key|bearer|credential|enderecotexto|endereco_texto|enderecodigital|endereco_digital|codigocompleto|codigo_completo|nomecompleto|nome_completo/i;
+  /paciente|idpaciente|id_paciente|nomepaciente|nome_paciente|condicao|ultimavisita|ultima_visita|cpf|rg|cns|telefone|celular|email|senha|password|token|secret|authorization|cookie|apikey|api_key|bearer|credential|jwt|session|enderecotexto|endereco_texto|enderecodigital|endereco_digital|codigocompleto|codigo_completo|nomecompleto|nome_completo/i;
 
 function truncarTexto(texto, maxLen = 400) {
   const s = String(texto ?? '');

@@ -43,7 +43,7 @@ export function UnofficialStreetsAndLogsSection({
         {ruasExpanded && (
           <View style={styles.listBox}>
             <Text style={styles.hint}>
-              Registro local apenas visual e exportável em GeoJSON (não altera a malha viária oficial).
+              Registro salvo localmente apenas para visualização e exportação (não altera o cálculo automático das rotas).
             </Text>
             <TouchableOpacity style={styles.drawBtn} onPress={iniciarSelecao}>
               <Text style={styles.drawBtnText}>+ Adicionar rua pelo mapa</Text>

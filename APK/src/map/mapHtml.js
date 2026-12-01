@@ -531,13 +531,13 @@ export const MAP_HTML = `<!DOCTYPE html>
           var corCl = temBloqueio ? '#dc2626' : (temSevera ? '#d97706' : '#2563eb');
           return new ol.style.Style({
             image: new ol.style.Circle({
-              radius: 13,
+              radius: 11,
               fill: new ol.style.Fill({ color: corCl }),
-              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.5 })
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
             }),
             text: new ol.style.Text({
               text: String(inner.length),
-              font: 'bold 11px sans-serif',
+              font: 'bold 10px sans-serif',
               fill: new ol.style.Fill({ color: '#ffffff' })
             })
           });
@@ -547,13 +547,13 @@ export const MAP_HTML = `<!DOCTYPE html>
         var glyph = glifoCategoria(target.get('categoria'));
         return new ol.style.Style({
           image: new ol.style.Circle({
-            radius: 10,
+            radius: 8.5,
             fill: new ol.style.Fill({ color: corOcorrencia(cls) }),
-            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
           }),
           text: new ol.style.Text({
             text: glyph,
-            font: 'bold 11px sans-serif',
+            font: 'bold 10px sans-serif',
             fill: new ol.style.Fill({ color: '#ffffff' })
           })
         });
@@ -1384,14 +1384,14 @@ export const MAP_HTML = `<!DOCTYPE html>
         if (!oc || ocLoc.latitude == null || ocLoc.longitude == null) continue;
         var op = lonLatToXY(ocLoc.longitude, ocLoc.latitude);
         ctx.beginPath();
-        ctx.arc(op[0], op[1], 10 * dpr, 0, Math.PI * 2);
+        ctx.arc(op[0], op[1], 8.5 * dpr, 0, Math.PI * 2);
         ctx.fillStyle = corOcorrencia(oc.classificacao);
         ctx.fill();
-        ctx.lineWidth = 2.2 * dpr;
+        ctx.lineWidth = 2 * dpr;
         ctx.strokeStyle = '#ffffff';
         ctx.stroke();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold ' + Math.round(11 * dpr) + 'px sans-serif';
+        ctx.font = 'bold ' + Math.round(10 * dpr) + 'px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(glifoCategoria(oc.categoria), op[0], op[1]);

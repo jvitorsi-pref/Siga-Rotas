@@ -204,7 +204,7 @@ export function RouteResultPanel({
                     : 'Informativo'}
               </Text>
               <Text style={styles.occRouteItemSub}>
-                {oc.logradouro || 'Via da rede'}
+                {oc.logradouro || 'Via do mapa'}
               </Text>
             </TouchableOpacity>
           ))}
@@ -223,7 +223,7 @@ export function RouteResultPanel({
           label="Logradouros oficiais"
           value={`${officialCount} de ${allStreetLegs.length}`}
         />
-        <StatRow label="Nós na rota" value={String(totalNodes)} />
+        <StatRow label="Pontos no caminho" value={String(totalNodes)} />
       </View>
 
       {/* Detalhamento de cada trecho (A → B, B → C, …) */}
@@ -231,7 +231,7 @@ export function RouteResultPanel({
         {legs.map((l, idx) => {
           const dl = formatDistanceParts(l.distance);
           const acesso = l.origem
-            ? `Acesso à rede: ${Math.round(l.origem.distanceToNetwork * 100) / 100} m`
+            ? `Distância até a rua: ${Math.round(l.origem.distanceToNetwork * 100) / 100} m`
             : '';
           return (
             <TouchableOpacity key={`leg-${idx}`}

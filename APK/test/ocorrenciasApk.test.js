@@ -292,6 +292,11 @@ test('Componentes JSX RoutePreferencesSection, OccurrenceModal e RouteResultPane
   );
   rn.StyleSheet = { create: (s) => s };
 
+  const occIconMod = compilarComponenteJsx('../src/components/OccurrenceCategoryIcon.js', {
+    react: React,
+    'react-native': rn,
+  });
+
   // 1) RoutePreferencesSection
   const prefMod = compilarComponenteJsx('../src/components/RoutePreferencesSection.js', {
     react: React,
@@ -299,6 +304,7 @@ test('Componentes JSX RoutePreferencesSection, OccurrenceModal e RouteResultPane
     '../ocorrencias/catalogo.js': catalogoApk,
     '../ocorrencias/preferencias.js': preferenciasApk,
     '../theme/colors': { COLORS },
+    './OccurrenceCategoryIcon.js': occIconMod,
   });
   const prefText = extrairTexto(
     prefMod.RoutePreferencesSection({
@@ -315,6 +321,7 @@ test('Componentes JSX RoutePreferencesSection, OccurrenceModal e RouteResultPane
     'react-native': rn,
     '../ocorrencias/catalogo.js': catalogoApk,
     '../theme/colors': { COLORS },
+    './OccurrenceCategoryIcon.js': occIconMod,
   });
   const modalText = extrairTexto(
     modalMod.OccurrenceModal({

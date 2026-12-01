@@ -38,15 +38,15 @@ export function NetworkDiagnosticsPanel({
   if (!meta) {
     return (
       <View style={styles.block}>
-        <Text style={styles.blockTitle}>Rede viária</Text>
+        <Text style={styles.blockTitle}>Mapa de ruas</Text>
         {feedback?.kind === 'err' ? <>
           <Text accessibilityRole="alert" style={styles.errorText}>{feedback.text}</Text>
           <TouchableOpacity accessibilityRole="button" style={styles.syncBtn} disabled={syncing} onPress={onRetry}>
-            <Text style={styles.syncBtnText}>Tentar carregar rede novamente</Text>
+            <Text style={styles.syncBtnText}>Tentar carregar novamente</Text>
           </TouchableOpacity>
         </> : <View style={styles.loadingRow}>
           <ActivityIndicator size="small" color={COLORS.accent} />
-          <Text style={styles.mutedText}>Construindo grafo viário em UTM 23S…</Text>
+          <Text style={styles.mutedText}>Preparando as ruas do mapa…</Text>
         </View>}
       </View>
     );
@@ -60,18 +60,17 @@ export function NetworkDiagnosticsPanel({
 
   return (
     <View style={styles.block}>
-      <Text style={styles.blockTitle}>Rede viária</Text>
+      <Text style={styles.blockTitle}>Mapa de ruas</Text>
 
       <View style={styles.statsGrid}>
-        <Row label="Fonte" value={apresentacao.fonte} />
-        <Row label="Persistência" value={apresentacao.cache} />
+        <Row label="Origem" value={apresentacao.fonte} />
+        <Row label="Armazenamento" value={apresentacao.cache} />
         <Row label="Cálculo" value={apresentacao.calculo} />
-        <Row label="Backend" value={apresentacao.transporte} />
-        {apresentacao.servidor ? <Row label="URL do servidor" value={apresentacao.servidor} /> : null}
-        <Row label="Estratégia de carga" value={meta.strategy || '—'} />
-        <Row label="Feições" value={Number(meta.features || 0).toLocaleString('pt-BR')} />
+        <Row label="Conexão" value={apresentacao.transporte} />
+        {apresentacao.servidor ? <Row label="Endereço do servidor" value={apresentacao.servidor} /> : null}
+        <Row label="Trechos de rua" value={Number(meta.features || 0).toLocaleString('pt-BR')} />
         <Row
-          label="Carregado em"
+          label="Atualizado às"
           value={new Date(meta.builtAt || Date.now()).toLocaleTimeString('pt-BR')}
         />
         {upd.enabled && (
@@ -90,7 +89,7 @@ export function NetworkDiagnosticsPanel({
             />
             {upd.lastChangeAt ? (
               <Row
-                label="Rede atualizada em"
+                label="Ruas atualizadas em"
                 value={new Date(upd.lastChangeAt).toLocaleTimeString('pt-BR')}
               />
             ) : null}
@@ -111,12 +110,15 @@ export function NetworkDiagnosticsPanel({
 
       {!!feedback && <Text accessibilityRole={feedback.kind === 'err' ? 'alert' : undefined}
         style={feedback.kind === 'err' ? styles.errorText : styles.mutedText}>{feedback.text}</Text>}
-      {apresentacao.erros.length > 0 && <View style={styles.warnBox}>
-        <Text style={styles.warnText}>Erros recentes de atualização</Text>
-        {apresentacao.erros.map((e, i) => <Text key={`erro-${i}`} style={styles.warnText}>{e}</Text>)}
-      </View>}
+      {apresentacao.erros.length > 0 && (
+        <View style={styles.warnBox}>
+          <Text style={styles.warnText}>
+            Algumas tentativas de atualização falharam. Detalhes técnicos foram salvos nos registros de suporte.
+          </Text>
+        </View>
+      )}
 
-      {/* Consulta e download da rede viária WFS / Node.js. */}
+      {/* Consulta e download das ruas atualizadas. */}
       <View style={styles.syncActions}>
         <TouchableOpacity
           style={[styles.syncBtn, syncing && styles.syncBtnDisabled]}
@@ -125,7 +127,7 @@ export function NetworkDiagnosticsPanel({
           onPress={onCheckUpdates}
         >
           <Text style={styles.syncBtnText}>
-            {operacao === 'verificar' ? 'Verificando WFS…' : '↻ Verificar atualizações'}
+            {operacao === 'verificar' ? 'Verificando atualizações…' : '↻ Verificar atualizações'}
           </Text>
         </TouchableOpacity>
 
@@ -139,7 +141,7 @@ export function NetworkDiagnosticsPanel({
         </TouchableOpacity>
       </View>
 
-      {/* Configuração opcional da URL do backend (API direta ou ApiProxy.ashx) */}
+      {/* Configuração opcional da URL do servidor do aplicativo */}
       {typeof onSaveApiUrl === 'function' && (
         <>
           <TouchableOpacity
@@ -153,20 +155,20 @@ export function NetworkDiagnosticsPanel({
             }}
           >
             <Text style={styles.diagToggleText}>
-              {serverConfigOpen ? '▾' : '▸'} Configurar servidor backend
+              {serverConfigOpen ? '▾' : '▸'} Configurar endereço do servidor
             </Text>
           </TouchableOpacity>
 
           {serverConfigOpen && (
             <View style={styles.serverConfigBox}>
               <Text style={styles.serverHintText}>
-                Informe a URL do Node.js (ex.: https://api.../SigaRotas) ou do proxy WebForms (ex.: https://portal.../SigaApp/SigaRotas/ApiProxy.ashx). Sem servidor ou sem rede, o app opera localmente.
+                Informe o endereço do servidor fornecido pela equipe técnica (opcional). Sem servidor ou sem internet, o aplicativo funciona com os dados salvos no aparelho.
               </Text>
               <TextInput
                 style={styles.serverInput}
                 value={draftValue}
                 onChangeText={(txt) => setApiUrlDraft(txt)}
-                placeholder="https://portal.../SigaApp/SigaRotas/ApiProxy.ashx"
+                placeholder="https://servidor.exemplo/SigaRotas"
                 placeholderTextColor={COLORS.muted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -203,7 +205,7 @@ export function NetworkDiagnosticsPanel({
         </>
       )}
 
-      {/* Diagnóstico detalhado do grafo */}
+      {/* Resumo simples do mapa (métricas técnicas completas ficam nos logs) */}
       {diagnostics && (
         <>
           <TouchableOpacity
@@ -212,47 +214,23 @@ export function NetworkDiagnosticsPanel({
             onPress={() => setDiagOpen((v) => !v)}
           >
             <Text style={styles.diagToggleText}>
-              {diagOpen ? '▾' : '▸'} Diagnóstico do grafo
+              {diagOpen ? '▾' : '▸'} Resumo do mapa
             </Text>
           </TouchableOpacity>
 
           {diagOpen && (
             <View style={styles.statsGrid}>
-              <Row label="Nós" value={Number(diagnostics.nodes || 0).toLocaleString('pt-BR')} />
-              <Row label="Arestas" value={Number(diagnostics.edges || 0).toLocaleString('pt-BR')} />
+              <Row label="Esquinas e pontos" value={Number(diagnostics.nodes || 0).toLocaleString('pt-BR')} />
+              <Row label="Trechos de rua" value={Number(diagnostics.edges || 0).toLocaleString('pt-BR')} />
               <Row
                 label="Cruzamentos"
                 value={Number(diagnostics.crossings || 0).toLocaleString('pt-BR')}
               />
               <Row
-                label="Toques de extremidade"
-                value={Number(diagnostics.touches || 0).toLocaleString('pt-BR')}
-              />
-              <Row
-                label="Snaps (< 5 cm)"
-                value={Number(diagnostics.snaps || 0).toLocaleString('pt-BR')}
-              />
-              <Row
-                label="Conectores (5 cm – 1 m)"
-                value={Number(diagnostics.connectors || 0).toLocaleString('pt-BR')}
-              />
-              <Row
-                label="Fusões de extremidade"
-                value={Number(diagnostics.merges || 0).toLocaleString('pt-BR')}
-              />
-              <Row
-                label="Duplicidades removidas"
-                value={Number(diagnostics.duplicatesRemoved || 0).toLocaleString('pt-BR')}
-              />
-              <Row
-                label="Componentes conexas"
+                label="Áreas conectadas"
                 value={Number(diagnostics.components || 0).toLocaleString('pt-BR')}
               />
-              <Row
-                label="Maior componente"
-                value={Number(diagnostics.largestComponent || 0).toLocaleString('pt-BR')}
-              />
-              <Row label="Construção" value={`${diagnostics.buildMs || 0} ms`} />
+              <Row label="Tempo de preparo" value={`${diagnostics.buildMs || 0} ms`} />
             </View>
           )}
         </>

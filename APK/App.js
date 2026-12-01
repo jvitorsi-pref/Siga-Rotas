@@ -518,7 +518,7 @@ export default function App() {
       }
     });
 
-    const painel = criarPainelRede({ service: mobileNetworkService, aoMudar: (estado) => {
+    const painel = criarPainelRede({ service: mobileNetworkService, logger: logSvc, aoMudar: (estado) => {
       setNetworkPanel(estado);
       setNetworkFeatures(estado.features);
       if (Array.isArray(estado.features) && estado.features.length > 0 && estado.meta?.fingerprint) {
@@ -649,18 +649,21 @@ export default function App() {
       }
     } catch (err) {
       if (!revisoesEndereco.current.atual(token)) return;
+      if (typeof loggerRef !== 'undefined') {
+        loggerRef.current?.error('enderecos', 'resolver_endereco_falha', 'Falha ao consultar Endereço Digital.', err, { pontoId: id });
+      }
       setLista((atual) => {
         if (!revisoesEndereco.current.atual(token) || !atual.pontos.some(p => p.id === id && (p.enderecoDigital || '').trim() === codigo)) return atual;
         const copia = cloneLista(atual);
         atualizarPonto(copia, id, {
           status: STATUS.FALHA,
-          mensagem: `Falha na resolução do endereço: ${err.message}`,
+          mensagem: 'Não foi possível encontrar este endereço. Tente novamente.',
           latitude: null,
           longitude: null,
         });
         return cloneLista(copia);
       });
-      setStatus('Falha na resolução do Endereço Digital.', 'err');
+      setStatus('Falha ao consultar o Endereço Digital. Tente novamente.', 'err');
     }
   };
 
@@ -1125,7 +1128,7 @@ export default function App() {
   };
 
   const handleMapPickOccurrence = async ({ lon, lat }) => {
-    setStatus('Identificando o segmento viário…', 'busy');
+    setStatus('Identificando a rua…', 'busy');
     try {
       const seg = await ocorrenciasServiceRef.current.associarSegmento({
         latitude: lat,
@@ -1133,7 +1136,7 @@ export default function App() {
       });
       if (!seg?.ok) {
         setPickingOccurrence(true);
-        setStatus(seg?.message || 'Toque mais próximo de uma via mapeada (até 45 m).', 'err');
+        setStatus(seg?.message || 'Toque mais próximo de uma rua no mapa (até 45 m).', 'err');
         return;
       }
       setPickingOccurrence(false);
@@ -1146,7 +1149,7 @@ export default function App() {
         coordinate: { lon, lat },
         errorText: null,
       }));
-      setStatus(`Via identificada: ${seg.principal?.logradouro || 'Trecho viário'}.`, 'idle');
+      setStatus(`Rua identificada: ${seg.principal?.logradouro || 'Rua do mapa'}.`, 'idle');
     } catch (err) {
       loggerRef.current?.error('ocorrencias', 'identificar_trecho_falha', 'Falha ao identificar trecho da via.', err);
       setPickingOccurrence(false);
@@ -1154,9 +1157,9 @@ export default function App() {
         ...prev,
         visible: true,
         initialStep: 4,
-        errorText: err?.message || 'Não foi possível identificar a via.',
+        errorText: 'Não foi possível identificar a rua neste ponto.',
       }));
-      setStatus(err?.message || 'Não foi possível identificar a via.', 'err');
+      setStatus('Não foi possível identificar a rua neste ponto.', 'err');
     }
   };
 
@@ -1207,7 +1210,7 @@ export default function App() {
       setStatus(
         res.pendenteSincronizacao
           ? 'Ocorrência salva offline e será sincronizada ao reconectar.'
-          : 'Ocorrência registrada e aplicada à rede.',
+          : 'Ocorrência salva no mapa.',
         'ok',
       );
       if ((routeResult?.ok || routeError) && podeCalcular(lista).ok) {
@@ -1218,7 +1221,7 @@ export default function App() {
       setOccModal((prev) => ({
         ...prev,
         submitting: false,
-        errorText: err?.message || 'Falha ao registrar ocorrência.',
+        errorText: 'Não foi possível salvar a ocorrência. Tente novamente.',
       }));
     }
   };
@@ -1255,10 +1258,11 @@ export default function App() {
         void handleCalculate(lastCalcModeRef.current || 'usuario');
       }
     } catch (err) {
+      loggerRef.current?.error('ocorrencias', 'interagir_ocorrencia_falha', 'Falha ao interagir com ocorrência.', err);
       setOccModal((prev) => ({
         ...prev,
         submitting: false,
-        errorText: err?.message || 'Falha ao interagir com a ocorrência.',
+        errorText: 'Não foi possível atualizar a ocorrência. Tente novamente.',
       }));
     }
   };
@@ -1368,10 +1372,10 @@ export default function App() {
         loggerRef.current?.error('rotas', 'rota_calculo_falha', err?.message || 'Falha ao calcular a rota.', err, { modo });
       }
       setRouteError({
-        title: 'Falha no cálculo',
-        message: err.message,
+        title: 'Não foi possível calcular a rota',
+        message: 'Não foi possível concluir o cálculo da rota agora. Tente novamente.',
       });
-      setStatus('Falha ao calcular a rota.', 'err');
+      setStatus('Não foi possível calcular a rota agora.', 'err');
     } finally {
       if (requestId === calculoRef.current) setCalculating(false);
     }
@@ -1524,8 +1528,9 @@ export default function App() {
           await refreshCampoUi();
           setStatus('Rota salva excluída do dispositivo.', 'ok');
         } catch (err) {
+          loggerRef.current?.error('rotas', 'excluir_rota_falha', 'Falha ao excluir rota salva.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível excluir a rota salva.', 'err');
+          setStatus('Não foi possível excluir a rota salva.', 'err');
         }
       },
     });
@@ -1558,8 +1563,9 @@ export default function App() {
           await refreshCampoUi();
           setStatus('Observação excluída do dispositivo.', 'ok');
         } catch (err) {
+          loggerRef.current?.error('observacoes', 'excluir_obs_falha', 'Falha ao excluir observação.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível excluir a observação.', 'err');
+          setStatus('Não foi possível excluir a observação.', 'err');
         }
       },
     });
@@ -1657,7 +1663,7 @@ export default function App() {
         } catch (err) {
           loggerRef.current?.error('limpeza', 'limpar_dados_falha', 'Não foi possível limpar os dados locais.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível limpar os dados locais.', 'err');
+          setStatus('Não foi possível limpar os dados locais.', 'err');
         }
       },
     });
@@ -1763,7 +1769,8 @@ export default function App() {
       await refreshCampoUi();
       setStatus(`Rota salva aberta offline (${registro.titulo || 'Rota'}).`, 'ok');
     } catch (err) {
-      setStatus(err?.message || 'Falha ao abrir rota salva.', 'err');
+      loggerRef.current?.error('rotas', 'abrir_rota_salva_falha', 'Falha ao abrir rota salva.', err);
+      setStatus('Não foi possível abrir a rota salva.', 'err');
     }
   };
 
@@ -1778,7 +1785,8 @@ export default function App() {
       await refreshCampoUi();
       setStatus(acao === 'descartar' ? 'Execução GPS pendente descartada.' : 'Execução GPS recuperada e salva.', 'ok');
     } catch (err) {
-      setStatus(err?.message || 'Falha ao recuperar sessão GPS.', 'err');
+      loggerRef.current?.error('gps', 'recuperar_sessao_falha', 'Falha ao recuperar sessão GPS.', err);
+      setStatus('Não foi possível recuperar a gravação GPS.', 'err');
     }
   };
 
@@ -1988,7 +1996,7 @@ export default function App() {
       codLog: res.codLog,
       totalVertices: res.totalVertices,
     });
-    setStatus(`Via selecionada (${res.totalVertices} vértices). Informe o nome e salve localmente.`, 'ok');
+    setStatus(`Rua selecionada (${res.totalVertices} ponto(s)). Informe o nome e salve localmente.`, 'ok');
   };
 
   const handleReselectStreet = () => {
@@ -2077,7 +2085,7 @@ export default function App() {
       visible: true,
       title: 'Excluir rua não oficial',
       message: `Deseja excluir localmente "${rua.nome}"?`,
-      items: ['O traçado local será removido do mapa e da exportação GeoJSON.'],
+      items: ['O traçado salvo será removido do mapa e da exportação.'],
       alertText: 'Esta exclusão local não pode ser desfeita neste dispositivo.',
       confirmLabel: 'Excluir rua',
       submitting: false,
@@ -2093,7 +2101,7 @@ export default function App() {
         } catch (err) {
           loggerRef.current?.error('ruas_nao_oficiais', 'excluir_rua_falha', 'Falha ao excluir rua.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível excluir a rua.', 'err');
+          setStatus('Não foi possível excluir a rua.', 'err');
         }
       },
     });
@@ -2138,8 +2146,8 @@ export default function App() {
       }
     } catch (err) {
       loggerRef.current?.error('logs', 'exportar_pacote_falha', 'Erro ao exportar pacote de logs.', err);
-      setLogsFeedback({ kind: 'err', text: err?.message || 'Erro ao gerar pacote de logs.' });
-      setStatus('Falha ao gerar pacote de logs.', 'err');
+      setLogsFeedback({ kind: 'err', text: 'Não foi possível gerar o arquivo de suporte.' });
+      setStatus('Não foi possível gerar o arquivo de suporte.', 'err');
     } finally {
       setExportandoLogs(false);
     }

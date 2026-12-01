@@ -10,6 +10,7 @@ import * as camadaBase from '../src/map/camadaBase.js';
 import * as catalogo from '../src/ocorrencias/catalogo.js';
 const require=createRequire(new URL('../package.json',import.meta.url));
 const code=require('@babel/core').transformSync(readFileSync(new URL('../src/components/RoadNetworkMap.js',import.meta.url),'utf8'),{babelrc:false,configFile:false,plugins:[require.resolve('@babel/plugin-transform-react-jsx'),require.resolve('@babel/plugin-transform-modules-commonjs')]}).code;
+const occIconCode=require('@babel/core').transformSync(readFileSync(new URL('../src/components/OccurrenceCategoryIcon.js',import.meta.url),'utf8'),{babelrc:false,configFile:false,plugins:[require.resolve('@babel/plugin-transform-react-jsx'),require.resolve('@babel/plugin-transform-modules-commonjs')]}).code;
 function setup(initial={}){
  const slots=[],effects=[],sent=[];let index=0,props={visible:true,basemapMode:'osm',features:[{geometry:{type:'LineString',coordinates:[[0,0],[1,1]]}}],markers:[],routeGeometry:{type:'LineString',coordinates:[[0,0],[1,1]]},routeSegments:[],...initial};
  const ref={current:null};
@@ -17,7 +18,8 @@ function setup(initial={}){
  useRef:initial=>{const i=index++;return slots[i]??(slots[i]={current:initial});},useState:initial=>{const i=index++;if(!(i in slots))slots[i]=initial;return[slots[i],fn=>{slots[i]=typeof fn==='function'?fn(slots[i]):fn;}];},
  useEffect:(fn,deps)=>{const i=index++,last=slots[i];if(!last||deps.some((d,j)=>d!==last[j]))effects.push(fn);slots[i]=deps;},useImperativeHandle:(r,fn)=>{r.current=fn();}};
  const native=Object.fromEntries(['View','Text','TouchableOpacity','ActivityIndicator','ScrollView'].map(n=>[n,n]));native.StyleSheet={create:s=>s};
- const deps={react:React,'react-native':native,'react-native-webview':{WebView:'WebView'},'../theme/colors':{COLORS},'../map/mapHtml.js':{MAP_HTML},'../map/mapSync.js':{criarSincronizacaoMapa},'../map/camadaBase.js':camadaBase,'../ocorrencias/catalogo.js':catalogo};
+ const iconMod={exports:{}};new Function('require','module','exports',occIconCode)(n=>n==='react'?React:native,iconMod,iconMod.exports);
+ const deps={react:React,'react-native':native,'react-native-webview':{WebView:'WebView'},'../theme/colors':{COLORS},'../map/mapHtml.js':{MAP_HTML},'../map/mapSync.js':{criarSincronizacaoMapa},'../map/camadaBase.js':camadaBase,'../ocorrencias/catalogo.js':catalogo,'./OccurrenceCategoryIcon.js':iconMod.exports};
  const module={exports:{}};new Function('require','module','exports',code)(n=>{assert.ok(n in deps,n);return deps[n];},module,module.exports);
  function nodes(n,out=[]){if(Array.isArray(n)){for(const child of n)nodes(child,out);}else if(n&&typeof n==='object'){out.push(n);nodes(n.props?.children,out);}return out;}
  function text(n){if(Array.isArray(n))return n.map(text).join(' ');if(n==null||typeof n==='boolean')return '';return typeof n==='object'?text(n.props?.children):String(n);}
@@ -28,20 +30,20 @@ function setup(initial={}){
 test('componente preserva WebView, fonte HTML e legenda retrátil (fecha no lugar do botão)',()=>{
  const c=setup(),first=c.ready();
  // Começa fechada: mostra o botão Legenda e oculta os itens da legenda
- assert.doesNotMatch(c.text(first.tree),/Eixo viário oficial/);
+ assert.doesNotMatch(c.text(first.tree),/Rua oficial/);
  const btnLegenda=c.nodes(first.tree).find(n=>n.type==='TouchableOpacity'&&c.text(n).includes('Legenda'));
  assert.ok(btnLegenda);
  // Ao tocar em Legenda, o botão some e a legenda abre no lugar
  btnLegenda.props.onPress();
  const openLegend=c.render();
- assert.match(c.text(openLegend.tree),/Eixo viário oficial/);
+ assert.match(c.text(openLegend.tree),/Rua oficial/);
  assert.equal(c.nodes(openLegend.tree).some(n=>n.type==='TouchableOpacity'&&c.text(n).trim()==='Legenda'),false);
  // Preserva WebView e estado aberto ao alternar visibilidade do mapa
- c.sent.length=0;const hidden=c.render({visible:false});const restored=c.render({visible:true});assert.strictEqual(first.web.props.ref,hidden.web.props.ref);assert.strictEqual(first.web.props.source,restored.web.props.source);assert.match(c.text(restored.tree),/Eixo viário oficial/);assert.deepEqual(c.sent,[{type:'RESIZE_MAP'}]);
+ c.sent.length=0;const hidden=c.render({visible:false});const restored=c.render({visible:true});assert.strictEqual(first.web.props.ref,hidden.web.props.ref);assert.strictEqual(first.web.props.source,restored.web.props.source);assert.match(c.text(restored.tree),/Rua oficial/);assert.deepEqual(c.sent,[{type:'RESIZE_MAP'}]);
  // Ao clicar na caixa da legenda, ela fecha e o botão Legenda volta
- c.nodes(restored.tree).find(n=>n.type==='TouchableOpacity'&&c.text(n).includes('Eixo viário oficial')).props.onPress();
+ c.nodes(restored.tree).find(n=>n.type==='TouchableOpacity'&&c.text(n).includes('Rua oficial')).props.onPress();
  const closedLegend=c.render();
- assert.doesNotMatch(c.text(closedLegend.tree),/Eixo viário oficial/);
+ assert.doesNotMatch(c.text(closedLegend.tree),/Rua oficial/);
  assert.ok(c.nodes(closedLegend.tree).find(n=>n.type==='TouchableOpacity'&&c.text(n).includes('Legenda')));
 });
 test('onLayout solicita resize sem reenquadrar e não envia comandos quando mapa está oculto',()=>{

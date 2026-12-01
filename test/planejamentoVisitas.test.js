@@ -757,6 +757,6 @@ test('Interface Web e APK mantêm modal do mapa e 4 ações exclusivas na aba Pl
   assert.match(appJs, /abrirModalDetalheVisitaWeb/);
   assert.match(appJs, /descreverDetalhesVisita/);
   assert.match(appJs, /data-visit-move="up"[\s\S]*data-visit-move="down"[\s\S]*data-visit-replace-start="1"[\s\S]*data-visit-plan-remove="1"/);
-  assert.match(swJs, /siga-rotas-v23/);
+  assert.match(swJs, /siga-rotas-v24/);
 });
 

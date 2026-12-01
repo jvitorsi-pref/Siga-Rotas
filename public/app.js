@@ -120,6 +120,8 @@ import {
   rotuloTemporalidade,
   salvarPreferenciasWeb,
   simboloCategoria,
+  svgIconeCategoria,
+  svgIconeClassificacao,
 } from './ocorrenciasUI.js';
 
 (function () {
@@ -914,13 +916,13 @@ import {
         styles.push(
           new ol.style.Style({
             image: new ol.style.Circle({
-              radius: 10.5,
+              radius: 8.5,
               fill: new ol.style.Fill({ color: est.cor }),
-              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 }),
             }),
             text: new ol.style.Text({
               text: glyph,
-              font: 'bold 12px sans-serif',
+              font: 'bold 10.5px sans-serif',
               fill: new ol.style.Fill({ color: '#ffffff' }),
             }),
           }),
@@ -941,13 +943,13 @@ import {
       const est = estiloClassificacao(piorClassif);
       return new ol.style.Style({
         image: new ol.style.Circle({
-          radius: 13.5,
+          radius: 11,
           fill: new ol.style.Fill({ color: est.cor }),
-          stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.5 }),
+          stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 }),
         }),
         text: new ol.style.Text({
           text: String(members.length),
-          font: 'bold 12px sans-serif',
+          font: 'bold 10.5px sans-serif',
           fill: new ol.style.Fill({ color: '#ffffff' }),
         }),
       });
@@ -1686,7 +1688,7 @@ import {
     }
     abrirModalRuaNaoOficial();
     setStatus(
-      `Via selecionada (${res.totalVertices} vértices · ${Math.round(res.extensaoMetros)} m). Informe o nome para salvar.`,
+      `Rua selecionada (${res.totalVertices} pontos do traçado · ${Math.round(res.extensaoMetros)} m). Informe o nome para salvar.`,
       'ok',
     );
   }
@@ -1909,7 +1911,7 @@ import {
   /* ─────────────── Carregamento da rede ─────────────── */
 
   async function loadNetwork() {
-    setStatus('Carregando a rede viária…', 'busy');
+    setStatus('Carregando ruas do mapa…', 'busy');
     try {
       const res = await fetch('/api/network');
       const ct = res.headers?.get?.('content-type') || '';
@@ -1965,10 +1967,9 @@ import {
       const meta = data.meta || {};
       const upd = meta.update || {};
       const originMode = meta.originMode || meta.source;
-      const origem = originMode === 'wfs' ? 'GeoServer (WFS)' : 'snapshot de contingência';
       const quando = upd.lastCheckedAt
         ? new Date(upd.lastCheckedAt).toLocaleTimeString('pt-BR')
-        : 'pendente';
+        : null;
       const warnings = meta.warnings || [];
       const emFallback = Boolean(meta.fallbackActive || originMode !== 'wfs' || warnings.length);
       loadDiagnostics();
@@ -1977,16 +1978,18 @@ import {
         eixos: features.length,
         origem: originMode || 'desconhecida',
         fallback: emFallback,
+        warnings: warnings.length ? warnings.slice(0, 3) : undefined,
       });
+      if (warnings.length) {
+        logger.warn('mapa', 'rede_aviso_carregamento', String(warnings[0]), {
+          origem: originMode || 'desconhecida',
+        });
+      }
+      const totalTrechosFmt = features.length.toLocaleString('pt-BR');
       setStatus(
-        'Rede pronta (' +
-          features.length.toLocaleString('pt-BR') +
-          ' eixos, ' +
-          origem +
-          ', verificada às ' +
-          quando +
-          ').' +
-          (warnings.length ? ' Atenção: ' + warnings[0] : ''),
+        originMode === 'wfs' && !warnings.length
+          ? `Mapa pronto (${totalTrechosFmt} trechos de rua${quando ? `, atualizado às ${quando}` : ''}).`
+          : `Mapa carregado com cópia local (${totalTrechosFmt} trechos de rua). Você pode continuar trabalhando normalmente.`,
         emFallback ? 'err' : 'ok',
       );
     } catch (err) {
@@ -2018,9 +2021,9 @@ import {
             eixos: cachedFeatures.length,
           });
           setStatus(
-            'Modo offline: rede viária em cache (' +
+            'Modo offline: usando os dados salvos no dispositivo (' +
               cachedFeatures.length.toLocaleString('pt-BR') +
-              ' eixos). Rotas salvas e observações continuam disponíveis.',
+              ' trechos de rua). Rotas salvas e observações continuam disponíveis.',
             'ok',
           );
           return;
@@ -2029,17 +2032,12 @@ import {
         logger.error('armazenamento', 'rede_cache_falha', 'Falha ao ler cache local da rede viária.', cacheErr);
       }
       logger.error('mapa', 'rede_carregamento_falha', 'Não foi possível carregar a rede viária.', err);
-      setStatus('Falha ao carregar a rede: ' + err.message, 'err');
+      setStatus('Não foi possível carregar as ruas do mapa. Verifique sua conexão e tente novamente.', 'err');
     }
   }
 
   /**
-   * Diagnóstico do grafo.
-   *
-   * O painel deixou de exibir o bloco "Diagnóstico do grafo" (removido a
-   * pedido do usuário), mas a chamada continua sendo feita: o endpoint
-   * `/api/diagnostics` é usado pela auditoria e por quem quiser inspecionar
-   * a rede pelo console do navegador.
+   * Diagnóstico técnico interno (enviado somente para logs do sistema).
    */
   async function loadDiagnostics() {
     try {
@@ -2047,8 +2045,18 @@ import {
       if (!res.ok) return;
       const d = await res.json();
       window.__app.diagnostico = d;
-    } catch {
-      /* diagnóstico é opcional */
+      logger.info('mapa', 'diagnostico_rede', 'Métricas técnicas do grafo da rede registradas.', {
+        nodes: d?.nodes,
+        edges: d?.edges,
+        crossings: d?.crossings,
+        components: d?.components,
+        largestComponent: d?.largestComponent,
+        buildMs: d?.buildMs,
+      });
+    } catch (err) {
+      logger.warn('mapa', 'diagnostico_falha', 'Não foi possível consultar diagnóstico técnico da rede.', {
+        erro: err?.message || String(err),
+      });
     }
   }
 
@@ -2115,8 +2123,15 @@ import {
   function renderizarFiltrosCategoriaOcorrencia() {
     if (!els.occCatFilters) return;
     const botoes = [
-      { id: '', rotulo: 'Todas' },
-      ...CATEGORIAS_OCORRENCIA.map((c) => ({ id: c.id, rotulo: c.icone + ' ' + c.rotulo })),
+      { id: '', rotulo: 'Todas', iconHtml: '' },
+      ...CATEGORIAS_OCORRENCIA.map((c) => ({
+        id: c.id,
+        rotulo: c.rotulo,
+        iconHtml:
+          '<span class="occ-cat-filter__icon" aria-hidden="true">' +
+          svgIconeCategoria(c.id, { size: 12 }) +
+          '</span>',
+      })),
     ];
     els.occCatFilters.innerHTML = botoes
       .map((b) => {
@@ -2127,7 +2142,8 @@ import {
           '" data-occ-cat="' +
           escapeHtml(b.id) +
           '">' +
-          escapeHtml(b.rotulo) +
+          b.iconHtml +
+          '<span>' + escapeHtml(b.rotulo) + '</span>' +
           '</button>'
         );
       })
@@ -2244,7 +2260,7 @@ import {
         const estiloVar = `--cat-color:${c.cor || '#045127'};--cat-bg:${c.fundo || 'rgba(4,81,39,0.08)'};`;
         return (
           '<button type="button" class="occ-cat-btn' + ativa + '" data-cat="' + c.id + '" style="' + estiloVar + '">' +
-          '<span class="occ-cat-btn__icon" aria-hidden="true">' + escapeHtml(c.icone || '!') + '</span>' +
+          '<span class="occ-cat-btn__icon" aria-hidden="true">' + svgIconeCategoria(c.id, { size: 14 }) + '</span>' +
           '<span class="occ-cat-btn__text">' + escapeHtml(c.rotulo) + '</span>' +
           '</button>'
         );
@@ -2256,7 +2272,7 @@ import {
         return (
           '<label class="occ-impact-card occ-impact-card--' + key + '">' +
           '<input type="radio" name="occ_classif" value="' + key + '"' + checked + ' />' +
-          '<span class="occ-impact-card__icon" aria-hidden="true">' + escapeHtml(meta.icone || meta.badge || '!') + '</span>' +
+          '<span class="occ-impact-card__icon" aria-hidden="true">' + svgIconeClassificacao(key, { size: 14 }) + '</span>' +
           '<span class="occ-impact-card__body">' +
           '<span class="occ-impact-card__title">' + escapeHtml(meta.rotulo) + '</span>' +
           '<span class="occ-impact-card__desc">' + escapeHtml(meta.resumo) + '</span>' +
@@ -2297,8 +2313,8 @@ import {
     }
     if (els.occSegMeta) {
       els.occSegMeta.textContent =
-        `Coordenadas ${Number(rasc.latitude).toFixed(5)}, ${Number(rasc.longitude).toFixed(5)} · a ${principal.distanciaAoEixoM} m do eixo` +
-        (rasc.temRuasProximas ? ' (há outra via próxima).' : '.');
+        `Local marcado (${Number(rasc.latitude).toFixed(5)}, ${Number(rasc.longitude).toFixed(5)}) · a ${principal.distanciaAoEixoM} m da rua` +
+        (rasc.temRuasProximas ? ' (há outra rua próxima).' : '.');
     }
     if (els.occSegSelectWrap && els.occSegSelect) {
       if (Array.isArray(rasc.candidatos) && rasc.candidatos.length > 1) {
@@ -2368,7 +2384,7 @@ import {
   }
 
   async function concluirSelecaoPontoOcorrencia(lat, lon) {
-    setStatus('Identificando o ponto na via…', 'busy');
+    setStatus('Localizando a rua próxima ao ponto marcado…', 'busy');
     try {
       const res = await fetch('/api/ocorrencias/segmento', {
         method: 'POST',
@@ -2378,7 +2394,7 @@ import {
       const data = await res.json();
       if (!res.ok || !data.ok || !data.principal) {
         setStatus(
-          data?.message || 'Toque diretamente próximo a uma via no mapa (até 45 m) para marcar a ocorrência.',
+          data?.message || 'Toque diretamente próximo a uma rua no mapa (até 45 m) para marcar a ocorrência.',
           'err',
         );
         return;
@@ -2409,7 +2425,7 @@ import {
       setStatus('Ponto selecionado em ' + data.principal.logradouro + '. Confirme o registro.', 'ok');
     } catch (err) {
       logger.error('ocorrencias', 'identificar_ponto_falha', 'Falha ao identificar via próxima ao ponto.', err);
-      setStatus('Falha ao identificar via próxima ao ponto: ' + err.message, 'err');
+      setStatus('Não foi possível identificar a rua próxima a esse ponto. Tente tocar mais perto da rua.', 'err');
     }
   }
 
@@ -2432,7 +2448,14 @@ import {
       els.occDetailClassif.style.color = est.borda;
       els.occDetailClassif.style.borderColor = est.cor;
     }
-    if (els.occDetailTitulo) els.occDetailTitulo.textContent = cat ? cat.rotulo : occ.categoria;
+    if (els.occDetailTitulo) {
+      const catId = cat ? cat.id : occ.categoria;
+      const catCor = cat?.cor || est.cor || '#045127';
+      const catFundo = cat?.fundo || est.fundo || '#f1f5f9';
+      els.occDetailTitulo.innerHTML =
+        `<span class="occ-detail__cat-icon" style="color:${catCor};background:${catFundo}" aria-hidden="true">${svgIconeCategoria(catId, { size: 13 })}</span>` +
+        `<span>${escapeHtml(cat ? cat.rotulo : occ.categoria)}</span>`;
+    }
     if (els.occDetailVia) {
       els.occDetailVia.textContent =
         (occ.localizacao?.logradouro || 'Trecho da rede') +
@@ -3027,14 +3050,17 @@ import {
       );
     } catch (err) {
       if (!revisoesEndereco.atual(token)) return;
+      if (typeof logger !== 'undefined') {
+        logger?.error?.('endereco', 'resolucao_falha', 'Falha ao consultar Endereço Digital.', err, { ponto: ponto.rotulo });
+      }
       atualizarPonto(state.lista, id, {
         status: STATUS.FALHA,
-        mensagem: 'Falha na resolução do endereço: ' + err.message,
+        mensagem: 'Não foi possível validar o endereço agora. Tente novamente.',
         latitude: null,
         longitude: null,
       });
       renderizarPontos();
-      setStatus('Falha na resolução do Endereço Digital.', 'err');
+      setStatus('Falha ao consultar o Endereço Digital. Tente novamente.', 'err');
     }
   }
 
@@ -3085,11 +3111,13 @@ import {
     state.rotasDisponiveis = rotas;
     state.rotaSelecionadaId = data.rotaSelecionadaId || rotas[0].id;
     state.comparacaoAlternativas = data.comparacaoAlternativas || null;
-    logger.info('rotas', 'rota_calculada', `Rota calculada (${rotas.length} opção(ões)).`, {
-      opcoes: rotas.length,
-      distanciaM: Math.round(Number(rotas[0]?.distanceMeters ?? rotas[0]?.distance ?? 0)),
-      modo: state.modo,
-    });
+    if (typeof logger !== 'undefined') {
+      logger?.info?.('rotas', 'rota_calculada', `Rota calculada (${rotas.length} opção(ões)).`, {
+        opcoes: rotas.length,
+        distanciaM: Math.round(Number(rotas[0]?.distanceMeters ?? rotas[0]?.distance ?? 0)),
+        modo: state.modo,
+      });
+    }
     selecionarRotaAlternativa(state.rotaSelecionadaId);
   }
 
@@ -3138,6 +3166,13 @@ import {
       if (revisao !== revisaoCalculo || assinaturaPlanejador(state) !== assinatura) return;
 
       if (!data.ok) {
+        if (typeof logger !== 'undefined') {
+          logger?.warn?.('rotas', 'rota_nao_calculada', data.message || 'Rota não calculada.', {
+            reason: data.reason || null,
+            modo,
+            pontos: pontos.length,
+          });
+        }
         showError(
           reasonTitle(data.reason),
           data.message || 'Não foi possível calcular a rota.',
@@ -3163,8 +3198,17 @@ import {
       }
     } catch (err) {
       if (revisao !== revisaoCalculo || assinaturaPlanejador(state) !== assinatura) return;
-      showError('Falha de comunicação', err.message);
-      setStatus('Falha ao consultar o servidor.', 'err');
+      if (typeof logger !== 'undefined') {
+        logger?.error?.('rotas', 'calculo_rota_falha', 'Falha de comunicação ao calcular rota.', err, {
+          modo,
+          pontos: pontos.length,
+        });
+      }
+      showError(
+        'Não foi possível calcular agora',
+        'Houve uma falha ao consultar o serviço de rotas. Verifique sua conexão ou tente novamente em instantes.',
+      );
+      setStatus('Não foi possível calcular a rota no momento. Tente novamente.', 'err');
     } finally {
       if (revisao === revisaoCalculo) { els.calc.disabled = false; els.calcOptimized.disabled = false; }
     }
@@ -3173,14 +3217,14 @@ import {
   function reasonTitle(reason) {
     switch (reason) {
       case 'COORDENADA_INVALIDA': return 'Coordenadas inválidas';
-      case 'FORA_DA_REDE': return 'Ponto distante da rede viária';
-      case 'SEM_CAMINHO': return 'Não existe caminho viário';
-      case 'TRECHO_SEM_CAMINHO': return 'Trecho sem caminho viário';
+      case 'FORA_DA_REDE': return 'Ponto distante das ruas mapeadas';
+      case 'SEM_CAMINHO': return 'Não foi possível ligar os pontos pelas ruas';
+      case 'TRECHO_SEM_CAMINHO': return 'Trecho sem passagem pelas ruas';
       case 'BLOQUEADO_POR_OCORRENCIA': return 'Trajeto bloqueado por ocorrência';
       case 'PONTOS_INSUFICIENTES': return 'Pontos insuficientes';
       case 'PONTO_SEM_COORDENADA': return 'Endereço sem resolver';
-      case 'REDE_VAZIA': return 'Rede viária indisponível';
-      case 'API_INDISPONIVEL': return 'API Node.js indisponível';
+      case 'REDE_VAZIA': return 'Mapa de ruas ainda não carregado';
+      case 'API_INDISPONIVEL': return 'Serviço de rotas indisponível no momento';
       default: return 'Não foi possível calcular a rota';
     }
   }
@@ -3684,7 +3728,7 @@ import {
         const tag = l.official
           ? '<span class="tag">oficial</span>'
           : '<span class="tag tag--unofficial">não oficial</span>';
-        return '<li><span class="name">' + escapeHtml(l.street || 'Eixo sem nome') + ' ' + tag +
+        return '<li><span class="name">' + escapeHtml(l.street || 'Via sem nome') + ' ' + tag +
           '</span><span class="len">' + len + '</span></li>';
       })
       .join('');
@@ -4631,14 +4675,14 @@ import {
       : (state.draftStreetVertices || []).length;
     if (els.streetMetaInfo) {
       const rotuloCarto = sel?.naoOficialCartografia
-        ? 'Via não oficializada na cartografia'
-        : sel?.logradouro || 'Via selecionada na cartografia';
+        ? 'Rua não oficializada no mapa'
+        : sel?.logradouro || 'Rua selecionada no mapa';
       els.streetMetaInfo.textContent =
-        `${rotuloCarto} · ${totalVerts} vértices originais · ${extM} m`;
+        `${rotuloCarto} · ${totalVerts} ponto(s) do traçado · ${extM} m`;
     }
     if (els.streetMetaSub) {
       els.streetMetaSub.textContent =
-        'Geometria completa preservada localmente e na exportação GeoJSON (não altera o cálculo automático da malha oficial).';
+        'O traçado completo fica salvo no aparelho e pode ser exportado (não altera o cálculo automático das rotas).';
     }
     if (els.streetNomeInput) els.streetNomeInput.value = '';
     if (els.streetObsInput) els.streetObsInput.value = '';
@@ -4669,7 +4713,7 @@ import {
         `${Math.round(Number(rua.extensaoMetros) || 0)} m · registrada em ${formatarDataHoraPtBr(rua.dataRegistro)} · origem ${rua.origem || 'web'}`;
     }
     if (els.streetDetailObs) {
-      els.streetDetailObs.textContent = rua.observacao || 'Registro local apenas visual/exportação (não altera o grafo oficial).';
+      els.streetDetailObs.textContent = rua.observacao || 'Registro salvo localmente para visualização e exportação (não altera o cálculo automático das rotas).';
     }
     els.streetDetailModal.hidden = false;
   }
@@ -4759,7 +4803,7 @@ import {
       const confirmado = await pedirConfirmacaoCampo({
         titulo: 'Excluir rua não oficial',
         mensagem: `Deseja excluir localmente "${rua.nome}"?`,
-        alerta: 'O traçado local será removido do mapa e da exportação GeoJSON.',
+        alerta: 'O traçado local será removido do mapa e da exportação de ruas.',
         rotuloConfirmar: 'Excluir rua',
       });
       if (!confirmado) return;
@@ -4858,9 +4902,9 @@ import {
         if (els.logsExportFeedback) {
           els.logsExportFeedback.hidden = false;
           els.logsExportFeedback.className = 'gpx-feedback gpx-feedback--err';
-          els.logsExportFeedback.textContent = 'Falha ao exportar logs: ' + (err?.message || 'erro desconhecido');
+          els.logsExportFeedback.textContent = 'Não foi possível gerar o pacote de registros agora. Tente novamente.';
         }
-        setStatus('Falha ao gerar pacote de logs.', 'err');
+        setStatus('Não foi possível gerar o pacote de registros.', 'err');
       } finally {
         els.logsExportZipBtn.disabled = false;
       }
@@ -5583,7 +5627,7 @@ import {
     if (els.visitList) {
       if (!visitasPlano.length) {
         els.visitList.innerHTML =
-          '<p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes, prioridades, condições e ordem de planejamento opcional.</p>';
+          '<p class="campo-vazio">Importe uma planilha Excel (.xlsx) no padrão de 7 colunas (id_paciente, nome_paciente, endereco_digital, ultima_visita, condicao, ordem_planejamento e visitado). A prioridade é calculada automaticamente.</p>';
       } else if (state.filtroStatusVisitas === 'recomendacoes') {
         els.visitList.innerHTML = '';
       } else {
@@ -5812,9 +5856,11 @@ import {
     els.visitTemplateBtn.addEventListener('click', () => {
       try {
         baixarBytesXlsxWeb(gerarModeloPlanilhaVisitasXlsx(), 'modelo-visitas-siga.xlsx');
+        logger.info('excel', 'baixar_modelo', 'Planilha modelo de 7 colunas gerada e baixada.');
         mostrarFeedbackVisitas('Modelo modelo-visitas-siga.xlsx baixado.', 'ok');
       } catch (err) {
-        mostrarFeedbackVisitas('Falha ao gerar modelo: ' + err.message, 'err');
+        logger.error('excel', 'baixar_modelo_falha', 'Falha ao gerar modelo de planilha Excel.', err);
+        mostrarFeedbackVisitas('Não foi possível gerar o modelo da planilha. Tente novamente.', 'err');
       }
     });
   }
@@ -5831,7 +5877,7 @@ import {
         mostrarFeedbackVisitas('Planilha completa visitas-completo-siga.xlsx exportada.', 'ok');
       } catch (err) {
         logger.error('excel', 'exportar_completo_falha', 'Falha ao exportar planilha completa.', err);
-        mostrarFeedbackVisitas('Falha ao exportar planilha completa: ' + err.message, 'err');
+        mostrarFeedbackVisitas('Não foi possível exportar a planilha completa. Verifique os logs de suporte.', 'err');
       }
     });
   }
@@ -5846,12 +5892,12 @@ import {
           registros: state.planoVisitas.pacientes.length,
         });
         mostrarFeedbackVisitas(
-          'Planilha visitas-nao-visitados-siga.xlsx exportada com toda a base territorial e não visitados priorizados.',
+          'Planilha visitas-nao-visitados-siga.xlsx exportada com toda a base territorial e não visitados no início.',
           'ok',
         );
       } catch (err) {
         logger.error('excel', 'exportar_nao_visitados_falha', 'Falha ao exportar planilha.', err);
-        mostrarFeedbackVisitas('Falha ao exportar planilha: ' + err.message, 'err');
+        mostrarFeedbackVisitas('Não foi possível exportar a planilha. Tente novamente.', 'err');
       }
     });
   }
@@ -5868,9 +5914,16 @@ import {
           pacientesExistentes: state.planoVisitas?.pacientes || state.pacientesTerritorio,
           visitasExistentes: state.planoVisitas?.visitas || [],
         });
+        logger.info('excel', 'importacao_previsualizada', 'Planilha Excel lida para pré-visualização.', {
+          validas: preview.resumo?.validas || 0,
+          comErro: preview.resumo?.comErro || 0,
+          inconsistencias: preview.resumo?.inconsistencias || 0,
+          planejadas: preview.resumo?.visitasPlanejadas || 0,
+        });
         abrirModalImportacaoPlanilha(file.name, preview);
       } catch (err) {
-        mostrarFeedbackVisitas('Não foi possível ler a planilha: ' + err.message, 'err');
+        logger.error('excel', 'importacao_leitura_falha', 'Falha ao ler arquivo Excel para importação.', err);
+        mostrarFeedbackVisitas('Não foi possível abrir esta planilha. Confirme se o arquivo está no formato .xlsx válido.', 'err');
         if (els.visitFileInput) els.visitFileInput.value = '';
       }
     });
@@ -6425,7 +6478,7 @@ import {
   inicializarPreferenciasUI();
   renderizarFiltrosCategoriaOcorrencia();
   atualizarLegenda();
-  setStatus('Carregando a rede viária…', 'busy');
+  setStatus('Carregando ruas do mapa…', 'busy');
   void campoWeb.inicializar().then(async () => {
     await logger.inicializar();
     logger.info('sistema', 'inicializacao_web', 'Aplicação SIGA-Rotas inicializada.');

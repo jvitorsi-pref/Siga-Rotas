@@ -458,7 +458,6 @@ export function gerarModeloXlsxBuffer() {
     'id_paciente',
     'nome_paciente',
     'endereco_digital',
-    'prioridade',
     'ultima_visita',
     'condicao',
     'ordem_planejamento',
@@ -470,13 +469,12 @@ export function gerarModeloXlsxBuffer() {
     ['Coluna', 'Obrigatória?', 'Formato / Descrição', 'Exemplo fictício (não importar como paciente real)'],
     ['id_paciente', 'Recomendada', 'Identificador único do paciente/domicílio para evitar duplicidades na reimportação', 'EXEMPLO-SUBSTITUIR'],
     ['nome_paciente', 'Sim', 'Nome de identificação da pessoa/domicílio', 'Paciente Exemplo (Substituir)'],
-    ['endereco_digital', 'Sim (ou lat/lon)', 'Plus Code / CEP Digital de Santo André (ex.: 8FP9+J6 ou 588M8FP9+J6)', '8FP9+J6'],
-    ['prioridade', 'Opcional', 'Prioridade informada: alta, media ou baixa (padrão media)', 'alta'],
+    ['endereco_digital', 'Sim', 'Plus Code / Endereço Digital de Santo André (ex.: 8FP9+J6 ou 588M8FP9+J6). As coordenadas são calculadas internamente pelo aplicativo.', '8FP9+J6'],
     ['ultima_visita', 'Opcional', 'Data da última visita efetiva (DD/MM/AAAA ou AAAA-MM-DD); vazio se ausente', '10/10/2026'],
-    ['condicao', 'Opcional', 'Informações e condições relevantes cadastradas pelo ACS (sem diagnóstico automático)', 'Acamado / acompanhamento'],
-    ['ordem_planejamento', 'Opcional', 'Número inteiro positivo (1, 2, 3...) para pacientes planejados; vazio para base de recomendações', '1'],
+    ['condicao', 'Opcional', 'Informações e condições relevantes cadastradas pelo ACS (usada junto com a última visita para calcular a prioridade automática, sem diagnóstico automático)', 'Acamado / acompanhamento'],
+    ['ordem_planejamento', 'Opcional', 'Ordem manual (1, 2, 3...) escolhida pelo ACS para o planejamento; vazio para base de recomendações', '1'],
     ['visitado', 'Opcional', 'SIM para visita efetivamente realizada; NAO para pendente/não realizada (padrão NAO)', 'NAO'],
-    ['latitude / longitude / endereco / microarea / observacoes', 'Opcionais extras', 'Colunas adicionais reconhecidas e preservadas automaticamente na exportação', '-23.6639 / -46.5318'],
+    ['Observação', 'Informação do app', 'A prioridade (Alta, Média, Baixa) é calculada automaticamente pelo aplicativo. Planilhas antigas com prioridade, latitude ou longitude continuam compatíveis na importação.', 'Automático'],
   ];
 
   const arquivos = {
@@ -600,13 +598,21 @@ export function exportarPlanilhaVisitasXlsx(
   const temEnderecoTexto = consolidados.some((p) => String(p.enderecoTexto || '').trim() !== '');
   const temMicroarea = consolidados.some((p) => String(p.microarea || '').trim() !== '');
   const temObservacoes = consolidados.some((p) => String(p.observacoes || '').trim() !== '');
-  const temCoords = consolidados.some(
-    (p) => Number.isFinite(Number(p.latitude)) && Number.isFinite(Number(p.longitude)),
-  );
+  const colunasProibidasPadrao = new Set([
+    'prioridade',
+    'prioridade_cronograma',
+    'latitude',
+    'longitude',
+    'lat',
+    'lon',
+    'lng',
+  ]);
   const colunasExtras = [];
   const vistasExtras = new Set();
   for (const p of consolidados) {
     for (const k of Object.keys(p.extras || {})) {
+      const chaveNorm = String(k || '').trim().toLowerCase();
+      if (colunasProibidasPadrao.has(chaveNorm)) continue;
       if (!vistasExtras.has(k)) {
         vistasExtras.add(k);
         colunasExtras.push(k);
@@ -618,13 +624,11 @@ export function exportarPlanilhaVisitasXlsx(
     'id_paciente',
     'nome_paciente',
     'endereco_digital',
-    'prioridade',
     'ultima_visita',
     'condicao',
     'ordem_planejamento',
     'visitado',
   ];
-  if (temCoords) cabecalho.push('latitude', 'longitude');
   if (temEnderecoTexto) cabecalho.push('endereco');
   if (temMicroarea) cabecalho.push('microarea');
   if (temObservacoes) cabecalho.push('observacoes');
@@ -637,18 +641,11 @@ export function exportarPlanilhaVisitasXlsx(
       p.idPaciente || p.id || '',
       p.nome || '',
       p.enderecoDigital || p.codigoCompleto || '',
-      p.prioridade || 'media',
       ultimaIso ? formatarDataPtBr(ultimaIso) : '',
       p.condicao || '',
       p.ordemPlanejamento != null ? p.ordemPlanejamento : '',
       p.visitado ? 'SIM' : 'NÃO',
     ];
-    if (temCoords) {
-      row.push(
-        Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : '',
-        Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : '',
-      );
-    }
     if (temEnderecoTexto) row.push(p.enderecoTexto || '');
     if (temMicroarea) row.push(p.microarea || '');
     if (temObservacoes) row.push(p.observacoes || '');

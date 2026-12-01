@@ -85,18 +85,18 @@ export function UnofficialStreetModal({
               <>
                 <View style={styles.infoBox}>
                   <Text style={styles.infoTitle}>
-                    {preview?.logradouro || 'Via selecionada na malha cartográfica'}
+                    {preview?.logradouro || 'Rua selecionada no mapa'}
                   </Text>
                   <Text style={styles.infoText}>
-                    {totalVertices} vértice(s) preservados · extensão aproximada de {extensaoRascunho} m.
+                    {totalVertices} ponto(s) do traçado · extensão aproximada de {extensaoRascunho} m.
                   </Text>
                   {ehViaOficial ? (
                     <Text style={styles.officialWarnText}>
-                      Via oficial identificada (COD_LOG {preview.codLog}). Será salva apenas como referência local visual, sem alterar o roteamento oficial.
+                      Rua oficial identificada. Será salva apenas como referência local visual, sem alterar o cálculo automático das rotas.
                     </Text>
                   ) : null}
                   <Text style={styles.infoSub}>
-                    Seleção direta sobre a malha vetorial para visualização local e exportação GeoJSON (não altera o grafo oficial de rotas).
+                    Rua selecionada no mapa para visualização local e exportação (não altera o cálculo automático das rotas).
                   </Text>
                 </View>
 
@@ -147,14 +147,14 @@ export function UnofficialStreetModal({
               <>
                 <View style={styles.infoBox}>
                   <Text style={styles.infoText}>
-                    Extensão: {Math.round(Number(rua.extensaoMetros) || 0)} m · {totalPontosDetail} vértice(s) · Origem: {rua.origem || 'apk'}
+                    Extensão: {Math.round(Number(rua.extensaoMetros) || 0)} m · {totalPontosDetail} ponto(s) do traçado · Origem: {rua.origem || 'apk'}
                   </Text>
                   <Text style={styles.infoSub}>
                     Registrada em {new Date(rua.dataRegistro).toLocaleString('pt-BR')}
                   </Text>
                 </View>
                 <Text style={styles.detailObs}>
-                  {rua.observacao || 'Registro local para visualização e exportação GeoJSON (não altera o grafo oficial).'}
+                  {rua.observacao || 'Registro salvo localmente para visualização e exportação (não altera o cálculo automático das rotas).'}
                 </Text>
                 <View style={styles.actionsRow}>
                   <TouchableOpacity

@@ -668,7 +668,7 @@ export function VisitPlanningSection({
 
           {pacientes.length === 0 ? (
             <Text style={styles.emptyHint}>
-              Importe uma planilha Excel (.xlsx) com pacientes, prioridades, condições e ordem de planejamento opcional para montar sua agenda e exportar a continuidade do ciclo.
+              Importe uma planilha Excel (.xlsx) no padrão de 7 colunas (id_paciente, nome_paciente, endereco_digital, ultima_visita, condicao, ordem_planejamento e visitado). A prioridade é calculada automaticamente.
             </Text>
           ) : (
             <TouchableOpacity style={styles.clearBtn} onPress={onClearVisits}>
@@ -677,7 +677,7 @@ export function VisitPlanningSection({
           )}
 
           <Text style={styles.clinicalNote}>
-            Recomendações apoiam a decisão do ACS com base em prioridade/condição cadastrada, tempo sem visita e proximidade geográfica, sem diagnósticos automáticos; a ordem final é sempre definida pelo ACS.
+            Recomendações apoiam a decisão do ACS com prioridade automática baseada na condição cadastrada, tempo sem visita e proximidade geográfica, sem diagnósticos automáticos; a ordem final é sempre definida pelo ACS.
           </Text>
         </View>
       )}

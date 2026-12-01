@@ -18,6 +18,7 @@ import {
   obterCategoriaExibicao,
 } from '../ocorrencias/catalogo.js';
 import { COLORS } from '../theme/colors';
+import { OccurrenceCategoryIcon } from './OccurrenceCategoryIcon.js';
 
 const COR_CLASSIFICACAO = {
   [CLASSIFICACOES.INFORMATIVO]: '#2563eb',
@@ -181,14 +182,21 @@ export function OccurrenceModal({
                             <View
                               style={[
                                 styles.catBadge,
-                                { backgroundColor: cat.corCard || COLORS.accent },
+                                {
+                                  backgroundColor: cat.corFundo || cat.fundo || '#f1f5f9',
+                                  borderColor: cat.corCard || cat.cor || COLORS.border,
+                                },
                               ]}
                             >
-                              <Text style={styles.catBadgeText}>{cat.icone}</Text>
+                              <OccurrenceCategoryIcon
+                                categoriaId={cat.id}
+                                size={14}
+                                color={cat.corCard || cat.cor || COLORS.accent}
+                              />
                             </View>
                             <View style={{ flex: 1 }}>
                               <Text style={styles.catTitle}>{cat.rotulo}</Text>
-                              <Text style={styles.catDesc}>{cat.descricao}</Text>
+                              {!!cat.descricao && <Text style={styles.catDesc}>{cat.descricao}</Text>}
                             </View>
                           </TouchableOpacity>
                         );
@@ -291,7 +299,7 @@ export function OccurrenceModal({
                           <Text style={styles.streetHint}>
                             Ponto: {Number(latPonto).toFixed(6)}, {Number(lonPonto).toFixed(6)}
                             {principal?.distanciaAoEixoM != null
-                              ? ` · distância ao eixo: ${Math.round(principal.distanciaAoEixoM * 10) / 10} m`
+                              ? ` · distância até a rua: ${Math.round(principal.distanciaAoEixoM * 10) / 10} m`
                               : ''}
                           </Text>
                         </>
@@ -434,9 +442,26 @@ export function OccurrenceModal({
                   </View>
                 </View>
 
-                <Text style={styles.detailTitle}>
-                  {catInfo?.rotulo || ocorrencia.categoria}
-                </Text>
+                <View style={styles.detailTitleRow}>
+                  <View
+                    style={[
+                      styles.detailCatIcon,
+                      {
+                        backgroundColor: catInfo?.corFundo || catInfo?.fundo || '#f1f5f9',
+                        borderColor: catInfo?.corCard || catInfo?.cor || COLORS.border,
+                      },
+                    ]}
+                  >
+                    <OccurrenceCategoryIcon
+                      categoriaId={catInfo?.id || ocorrencia.categoria}
+                      size={13}
+                      color={catInfo?.corCard || catInfo?.cor || COLORS.accent}
+                    />
+                  </View>
+                  <Text style={styles.detailTitle}>
+                    {catInfo?.rotulo || ocorrencia.categoria}
+                  </Text>
+                </View>
                 {!!catInfo?.legado && (
                   <Text style={styles.streetHint}>
                     Categoria anterior preservada apenas para consulta histórica.
@@ -599,24 +624,21 @@ const styles = StyleSheet.create({
   catCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 9,
     borderWidth: 1.5,
     borderColor: COLORS.border,
     borderRadius: 9,
-    padding: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
     backgroundColor: COLORS.panel,
   },
   catBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  catBadgeText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '800',
   },
   catTitle: {
     fontSize: 13,
@@ -759,9 +781,9 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.panel,
   },
   clsDot: {
-    width: 11,
-    height: 11,
-    borderRadius: 6,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
   clsTitle: {
     fontSize: 12.5,
@@ -823,10 +845,24 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
+  detailTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  detailCatIcon: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   detailTitle: {
-    fontSize: 16,
+    fontSize: 15.5,
     fontWeight: '700',
     color: COLORS.text,
+    flex: 1,
   },
   detailStreet: {
     fontSize: 13,
