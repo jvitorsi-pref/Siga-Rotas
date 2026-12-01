@@ -6,7 +6,12 @@ import path from 'node:path';
 
 import { buildGraph } from '../core/graph.js';
 import { criarLoggerSistema, sanitizarContextoLog } from '../campo/loggerSistema.js';
-import { criarRegistroRuaNaoOficial, exportarRuasNaoOficiaisGeoJson } from '../campo/ruasNaoOficiais.js';
+import {
+  contarVerticesGeometria,
+  criarRegistroRuaNaoOficial,
+  exportarRuasNaoOficiaisGeoJson,
+  selecionarFeicaoRuaNoMapa,
+} from '../campo/ruasNaoOficiais.js';
 import { montarPacoteDiagnosticoLogs, nomeArquivoPacoteLogs } from '../campo/pacoteLogs.js';
 import {
   associarSegmentoDaRede,
@@ -252,7 +257,7 @@ describe('Melhorias estruturais Web/Node/Server', () => {
     assert.equal(gj.features[1].geometry.type, 'LineString');
   });
 
-  it('2. Cursor crosshair durante seleção/desenho no mapa e controles UI na Web', () => {
+  it('2. Cursor crosshair durante seleção no mapa, fluxo pontual de 5 passos e seleção 1-clique na Web', () => {
     const css = readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8');
     const html = readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
     const appJs = readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
@@ -260,10 +265,20 @@ describe('Melhorias estruturais Web/Node/Server', () => {
     assert.match(css, /\.map--picking[\s\S]*cursor:\s*crosshair\s*!important/);
     assert.match(css, /\.map--picking\s+\.ol-viewport[\s\S]*cursor:\s*crosshair\s*!important/);
     assert.match(appJs, /atualizarCursorSelecaoMapa/);
-    assert.match(html, /id="street-draw-btn"/);
+    assert.match(appJs, /selecionarFeicaoRuaNoMapa/);
+    assert.match(appJs, /_sigaConsumido/);
+    assert.match(html, /id="street-draw-btn"[^>]*>[\s\S]*Adicionar rua/);
+    assert.match(html, /id="street-modal-reselect"[^>]*>Escolher outra/);
     assert.match(html, /id="logs-export-zip-btn"/);
-    assert.match(html, /id="occ-escopo-row"/);
-    assert.match(html, /id="occ-delim-btn"/);
+    assert.match(html, /Registro pontual em 5 etapas simples/);
+    assert.match(html, /class="occ-step__num">1<\/span>/);
+    assert.match(html, /class="occ-step__num">5<\/span>/);
+    assert.match(html, /id="occ-pick-point-btn"/);
+    assert.doesNotMatch(html, /id="occ-escopo-row"/);
+    assert.doesNotMatch(html, /id="occ-delim-btn"/);
+    assert.match(html, /Informativo/);
+    assert.match(html, /Dificulta a passagem/);
+    assert.match(html, /Evitar passagem/);
   });
 
   it('3. Ruas não oficiais locais, logs diagnósticos (redação + pacote .zip) e limpeza unificada IndexedDB', async () => {
@@ -460,5 +475,118 @@ describe('Melhorias estruturais Web/Node/Server', () => {
     }
     assert.equal(visitados.has('/campo/pacoteLogs.js'), true);
     assert.equal(visitados.has('/planejamento/vendor/fflate.mjs'), true);
+  });
+
+  it('5. Seleção em 1 clique preserva LineString/MultiLineString completo e não mescla feições COD_LOG 0', async () => {
+    const features = [
+      {
+        type: 'Feature',
+        properties: { ID: 10, COD_LOG: 0, NOM_LOGRADOURO: 'RUA NÃO OFICIALIZADA' },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [-46.535, -23.665],
+            [-46.5346, -23.6648],
+            [-46.5342, -23.6651],
+            [-46.5338, -23.665],
+          ],
+        },
+      },
+      {
+        type: 'Feature',
+        properties: { ID: 11, COD_LOG: 0, NOM_LOGRADOURO: 'RUA NÃO OFICIALIZADA' },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [-46.54, -23.67],
+            [-46.539, -23.67],
+          ],
+        },
+      },
+      {
+        type: 'Feature',
+        properties: { ID: 12, COD_LOG: 5510, TPO_LOGRADOURO: 'TRAVESSA', NOM_LOGRADOURO: 'DAS FLORES' },
+        geometry: {
+          type: 'MultiLineString',
+          coordinates: [
+            [
+              [-46.531, -23.662],
+              [-46.5305, -23.662],
+              [-46.53, -23.6621],
+            ],
+            [
+              [-46.5305, -23.662],
+              [-46.5305, -23.6615],
+            ],
+          ],
+        },
+      },
+    ];
+
+    // Clique próximo à dobra da feição ID 10 (não mescla com ID 11)
+    const sel1 = selecionarFeicaoRuaNoMapa(features, {
+      lon: -46.5346,
+      lat: -23.66482,
+      toleranciaMetros: 45,
+    });
+    assert.equal(sel1.ok, true);
+    assert.equal(sel1.featureId, 10);
+    assert.equal(sel1.codLog, 0);
+    assert.equal(sel1.naoOficialCartografia, true);
+    assert.equal(sel1.geometry.type, 'LineString');
+    assert.equal(sel1.totalVertices, 4);
+
+    const reg1 = criarRegistroRuaNaoOficial({
+      nome: 'Viela Curva da Ponte',
+      geometria: sel1.geometry,
+      featureIdOrigem: sel1.featureId,
+      codLogOrigem: sel1.codLog,
+    });
+    assert.equal(reg1.ok, true);
+    assert.equal(contarVerticesGeometria(reg1.registro.geometria), 4);
+
+    // Clique sobre MultiLineString (ID 12) preserva todas as partes e vértices
+    const sel2 = selecionarFeicaoRuaNoMapa(features, {
+      lon: -46.5305,
+      lat: -23.6617,
+      toleranciaMetros: 45,
+    });
+    assert.equal(sel2.ok, true);
+    assert.equal(sel2.featureId, 12);
+    assert.equal(sel2.naoOficialCartografia, false);
+    assert.equal(sel2.geometry.type, 'MultiLineString');
+    assert.equal(sel2.totalVertices, 5);
+    assert.match(sel2.logradouro, /DAS FLORES/);
+
+    const reg2 = criarRegistroRuaNaoOficial({
+      nome: 'Travessa das Flores (trecho local)',
+      geometria: sel2.geometry,
+      featureIdOrigem: sel2.featureId,
+      codLogOrigem: sel2.codLog,
+    });
+    assert.equal(reg2.ok, true);
+    assert.equal(reg2.registro.geometria.type, 'MultiLineString');
+    assert.equal(contarVerticesGeometria(reg2.registro.geometria), 5);
+
+    const gj = exportarRuasNaoOficiaisGeoJson([reg1.registro, reg2.registro]);
+    assert.equal(gj.features[0].geometry.coordinates.length, 4);
+    assert.equal(gj.features[1].geometry.type, 'MultiLineString');
+    assert.equal(contarVerticesGeometria(gj.features[1].geometry), 5);
+
+    const fakeIdb = criarFakeIndexedDB();
+    const driver = criarDriverIndexedDB({ indexedDB: fakeIdb, nomeBanco: 'siga-multiline-idb' });
+    await driver.putRuaNaoOficial(reg2.registro);
+    const listadas = await driver.listRuasNaoOficiais();
+    assert.equal(listadas.length, 1);
+    assert.equal(listadas[0].geometria.type, 'MultiLineString');
+    assert.equal(contarVerticesGeometria(listadas[0].geometria), 5);
+
+    // Clique fora de qualquer eixo (> 45 m)
+    const longe = selecionarFeicaoRuaNoMapa(features, {
+      lon: -46.58,
+      lat: -23.72,
+      toleranciaMetros: 45,
+    });
+    assert.equal(longe.ok, false);
   });
 });

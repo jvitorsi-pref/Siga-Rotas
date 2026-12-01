@@ -8,33 +8,62 @@ import {
   ScrollView,
   StyleSheet,
 } from 'react-native';
-import { calcularExtensaoLinhaMetros } from '../campo/ruasNaoOficiais.js';
+import {
+  calcularExtensaoGeometriaMetros,
+  contarVerticesGeometria,
+  normalizarGeometriaRua,
+} from '../campo/ruasNaoOficiais.js';
 import { COLORS } from '../theme/colors';
 
 export function UnofficialStreetModal({
   visible,
   mode = 'create', // 'create' | 'detail'
+  preview = null,
+  geometry = null,
   vertices = [],
   rua = null,
   submitting = false,
   errorText = null,
   onClose,
+  onReselect,
   onSubmitCreate,
   onExportGeoJson,
   onDeleteRua,
 }) {
-  const [nome, setNome] = useState('');
+  const geomNormalizada = normalizarGeometriaRua(
+    preview?.geometry ||
+      preview?.geometria ||
+      geometry ||
+      (vertices?.length ? { type: 'LineString', coordinates: vertices } : null),
+  );
+  const ehViaOficial = Boolean(
+    preview && (preview.oficial === true || preview.naoOficialCartografia === false),
+  );
+  const nomeSugeridoInicial =
+    mode === 'create' &&
+    preview &&
+    !ehViaOficial &&
+    preview.logradouro &&
+    !/RUA N[ÃA]O OFICIAL/i.test(preview.logradouro)
+      ? preview.logradouro
+      : '';
+
+  const [nome, setNome] = useState(nomeSugeridoInicial);
   const [observacao, setObservacao] = useState('');
 
   useEffect(() => {
     if (!visible) return;
-    setNome('');
+    setNome(nomeSugeridoInicial);
     setObservacao('');
-  }, [visible, mode, rua?.id]);
+  }, [visible, mode, rua?.id, preview?.featureId, nomeSugeridoInicial]);
 
   if (!visible) return null;
 
-  const extensaoRascunho = Math.round(calcularExtensaoLinhaMetros(vertices));
+  const extensaoRascunho = Math.round(
+    preview?.extensaoMetros ?? calcularExtensaoGeometriaMetros(geomNormalizada),
+  );
+  const totalVertices = preview?.totalVertices ?? contarVerticesGeometria(geomNormalizada);
+  const totalPontosDetail = contarVerticesGeometria(rua?.geometria);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -43,7 +72,7 @@ export function UnofficialStreetModal({
           <View style={styles.header}>
             <Text style={styles.headerTitle}>
               {mode === 'create'
-                ? 'Registrar rua / passagem não oficial'
+                ? 'Adicionar rua não oficial'
                 : rua?.nome || 'Rua não oficial'}
             </Text>
             <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
@@ -55,11 +84,19 @@ export function UnofficialStreetModal({
             {mode === 'create' ? (
               <>
                 <View style={styles.infoBox}>
-                  <Text style={styles.infoText}>
-                    {vertices.length} ponto(s) marcado(s) · extensão aproximada de {extensaoRascunho} m.
+                  <Text style={styles.infoTitle}>
+                    {preview?.logradouro || 'Via selecionada na malha cartográfica'}
                   </Text>
+                  <Text style={styles.infoText}>
+                    {totalVertices} vértice(s) preservados · extensão aproximada de {extensaoRascunho} m.
+                  </Text>
+                  {ehViaOficial ? (
+                    <Text style={styles.officialWarnText}>
+                      Via oficial identificada (COD_LOG {preview.codLog}). Será salva apenas como referência local visual, sem alterar o roteamento oficial.
+                    </Text>
+                  ) : null}
                   <Text style={styles.infoSub}>
-                    Registro local exclusivo para visualização no mapa e exportação GeoJSON (não altera o grafo oficial de rotas).
+                    Seleção direta sobre a malha vetorial para visualização local e exportação GeoJSON (não altera o grafo oficial de rotas).
                   </Text>
                 </View>
 
@@ -85,21 +122,32 @@ export function UnofficialStreetModal({
 
                 {!!errorText && <Text style={styles.errorText}>{errorText}</Text>}
 
-                <TouchableOpacity
-                  style={[styles.primaryBtn, submitting && styles.disabledBtn]}
-                  disabled={submitting}
-                  onPress={() => onSubmitCreate?.({ nome, observacao })}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {submitting ? 'Salvando…' : 'Salvar rua localmente'}
-                  </Text>
-                </TouchableOpacity>
+                <View style={styles.actionsRow}>
+                  {typeof onReselect === 'function' && (
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      disabled={submitting}
+                      onPress={onReselect}
+                    >
+                      <Text style={styles.secondaryBtnText}>Escolher outra</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={[styles.primaryBtn, styles.flexPrimary, submitting && styles.disabledBtn]}
+                    disabled={submitting}
+                    onPress={() => onSubmitCreate?.({ nome, observacao, geometria: geomNormalizada })}
+                  >
+                    <Text style={styles.primaryBtnText}>
+                      {submitting ? 'Salvando…' : 'Salvar rua localmente'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </>
             ) : rua ? (
               <>
                 <View style={styles.infoBox}>
                   <Text style={styles.infoText}>
-                    Extensão: {Math.round(Number(rua.extensaoMetros) || 0)} m · Origem: {rua.origem || 'apk'}
+                    Extensão: {Math.round(Number(rua.extensaoMetros) || 0)} m · {totalPontosDetail} vértice(s) · Origem: {rua.origem || 'apk'}
                   </Text>
                   <Text style={styles.infoSub}>
                     Registrada em {new Date(rua.dataRegistro).toLocaleString('pt-BR')}
@@ -188,10 +236,24 @@ const styles = StyleSheet.create({
     padding: 10,
     gap: 4,
   },
+  infoTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
   infoText: {
     fontSize: 12.5,
     fontWeight: '700',
     color: '#0f766e',
+  },
+  officialWarnText: {
+    fontSize: 11.5,
+    color: '#92400e',
+    backgroundColor: '#fef3c7',
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+    borderRadius: 6,
+    fontWeight: '600',
   },
   infoSub: {
     fontSize: 11.5,
@@ -221,12 +283,15 @@ const styles = StyleSheet.create({
     backgroundColor: '#0d9488',
     borderRadius: 8,
     paddingVertical: 11,
+    paddingHorizontal: 12,
     alignItems: 'center',
-    marginTop: 4,
+  },
+  flexPrimary: {
+    flex: 1.4,
   },
   primaryBtnText: {
     color: '#ffffff',
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '700',
   },
   disabledBtn: {
@@ -250,7 +315,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     borderRadius: 8,
     paddingVertical: 10,
+    paddingHorizontal: 10,
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: COLORS.panel,
   },
   secondaryBtnText: {

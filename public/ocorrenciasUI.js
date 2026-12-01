@@ -96,26 +96,35 @@ export function resumoPreferenciasTexto(preferencias) {
 
 export function estiloClassificacao(classificacao) {
   if (classificacao === CLASSIFICACOES.EVITA) {
+    const meta = CLASSIFICACAO_META[CLASSIFICACOES.EVITA];
     return {
       cor: '#dc2626',
       fundo: '#fef2f2',
       borda: '#991b1b',
-      rotulo: CLASSIFICACAO_META[CLASSIFICACOES.EVITA].rotulo,
+      rotulo: meta.rotulo,
+      icone: meta.icone || '⛔',
+      resumo: meta.resumo,
     };
   }
   if (classificacao === CLASSIFICACOES.PENALIZA) {
+    const meta = CLASSIFICACAO_META[CLASSIFICACOES.PENALIZA];
     return {
       cor: '#d97706',
       fundo: '#fffbeb',
-      borda: '#92400e',
-      rotulo: CLASSIFICACAO_META[CLASSIFICACOES.PENALIZA].rotulo,
+      borda: '#b45309',
+      rotulo: meta.rotulo,
+      icone: meta.icone || '⚠️',
+      resumo: meta.resumo,
     };
   }
+  const meta = CLASSIFICACAO_META[CLASSIFICACOES.INFORMATIVO];
   return {
-    cor: '#0284c7',
-    fundo: '#f0f9ff',
-    borda: '#075985',
-    rotulo: CLASSIFICACAO_META[CLASSIFICACOES.INFORMATIVO].rotulo,
+    cor: '#2563eb',
+    fundo: '#eff6ff',
+    borda: '#1d4ed8',
+    rotulo: meta.rotulo,
+    icone: meta.icone || 'ℹ️',
+    resumo: meta.resumo,
   };
 }
 

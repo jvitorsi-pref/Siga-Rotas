@@ -13,17 +13,14 @@ import {
   CATEGORIAS_OCORRENCIA,
   CLASSIFICACOES,
   CLASSIFICACAO_META,
-  ESCOPOS_GEOMETRIA_OCORRENCIA,
   STATUS_OCORRENCIA,
   TEMPORALIDADES,
-  normalizarEscopoGeometria,
   obterCategoriaExibicao,
-  obterEscopoPadraoCategoria,
 } from '../ocorrencias/catalogo.js';
 import { COLORS } from '../theme/colors';
 
 const COR_CLASSIFICACAO = {
-  [CLASSIFICACOES.INFORMATIVO]: '#0284c7',
+  [CLASSIFICACOES.INFORMATIVO]: '#2563eb',
   [CLASSIFICACOES.PENALIZA]: '#d97706',
   [CLASSIFICACOES.EVITA]: '#dc2626',
 };
@@ -35,33 +32,38 @@ const ROTULO_STATUS = {
   [STATUS_OCORRENCIA.EXPIRADA]: 'Expirada',
 };
 
+const PASSOS_TITULOS = [
+  '1. O que você encontrou?',
+  '2. Qual o impacto no trajeto?',
+  '3. Qual a duração estimada?',
+  '4. Onde está a ocorrência?',
+  '5. Observação e envio',
+];
+
 export function OccurrenceModal({
   visible,
   mode, // 'create' | 'detail'
   draftKey = null,
+  initialStep = 1,
   segmentoPreview,
-  segmentoDelim = null,
   coordinate,
   ocorrencia,
   usuarioId,
   submitting = false,
   errorText = null,
   onClose,
-  onStartPickEnd,
-  onClearDelim,
+  onStartPickPoint,
   onSubmitCreate,
   onInteract,
   onFocusCoordinate,
 }) {
+  const [step, setStep] = useState(initialStep || 1);
   const [categoria, setCategoria] = useState(CATEGORIAS_OCORRENCIA[0].id);
   const [classificacao, setClassificacao] = useState(
     CATEGORIAS_OCORRENCIA[0].classificacaoPadrao || CLASSIFICACOES.PENALIZA,
   );
   const [temporalidade, setTemporalidade] = useState(
     CATEGORIAS_OCORRENCIA[0].temporalidadePadrao || TEMPORALIDADES.TEMPORARIA,
-  );
-  const [escopoGeometria, setEscopoGeometria] = useState(
-    obterEscopoPadraoCategoria(CATEGORIAS_OCORRENCIA[0].id),
   );
   const [descricao, setDescricao] = useState('');
   const [featureIdPreferido, setFeatureIdPreferido] = useState(null);
@@ -71,17 +73,41 @@ export function OccurrenceModal({
     setCategoria(catPadrao.id);
     setClassificacao(catPadrao.classificacaoPadrao || CLASSIFICACOES.PENALIZA);
     setTemporalidade(catPadrao.temporalidadePadrao || TEMPORALIDADES.TEMPORARIA);
-    setEscopoGeometria(obterEscopoPadraoCategoria(catPadrao.id));
     setDescricao('');
-    setFeatureIdPreferido(segmentoPreview?.principal?.featureId ?? null);
-  }, [draftKey, segmentoPreview]);
+    setStep(1);
+    setFeatureIdPreferido(null);
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (segmentoPreview?.principal?.featureId != null) {
+      setFeatureIdPreferido(segmentoPreview.principal.featureId);
+    }
+  }, [segmentoPreview]);
+
+  useEffect(() => {
+    if (visible && initialStep >= 1 && initialStep <= 5) {
+      setStep(initialStep);
+    }
+  }, [visible, initialStep]);
 
   if (!visible) return null;
 
   const principal =
     (segmentoPreview?.candidatos || []).find(
       (c) => String(c.featureId) === String(featureIdPreferido),
-    ) || segmentoPreview?.principal;
+    ) || segmentoPreview?.principal || null;
+
+  const latPonto = principal?.latitude ?? coordinate?.lat ?? null;
+  const lonPonto = principal?.longitude ?? coordinate?.lon ?? null;
+  const pontoDefinido =
+    latPonto != null &&
+    lonPonto != null &&
+    Number.isFinite(Number(latPonto)) &&
+    Number.isFinite(Number(lonPonto));
+
+  const catSelecionada =
+    CATEGORIAS_OCORRENCIA.find((c) => c.id === categoria) || CATEGORIAS_OCORRENCIA[0];
+  const clsSelecionada = CLASSIFICACAO_META[classificacao] || CLASSIFICACAO_META[CLASSIFICACOES.PENALIZA];
 
   const catInfo = ocorrencia ? obterCategoriaExibicao(ocorrencia.categoria) : null;
   const loc = ocorrencia?.localizacao || ocorrencia || {};
@@ -97,236 +123,293 @@ export function OccurrenceModal({
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <View style={styles.header}>
-            <Text style={styles.headerTitle}>
-              {mode === 'create' ? 'Sinalizar ocorrência na via' : 'Detalhes da ocorrência'}
-            </Text>
+            <View style={{ flex: 1, marginRight: 8 }}>
+              <Text style={styles.headerTitle}>
+                {mode === 'create' ? 'Sinalizar ocorrência na via' : 'Detalhes da ocorrência'}
+              </Text>
+              {mode === 'create' && (
+                <Text style={styles.stepSubtitle}>
+                  Passo {step} de 5 · {PASSOS_TITULOS[step - 1]}
+                </Text>
+              )}
+            </View>
             <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
               <Text style={styles.closeText}>✕</Text>
             </TouchableOpacity>
           </View>
 
+          {mode === 'create' && (
+            <View style={styles.progressRow}>
+              {[1, 2, 3, 4, 5].map((n) => (
+                <View
+                  key={n}
+                  style={[
+                    styles.progressBar,
+                    n === step && styles.progressBarActive,
+                    n < step && styles.progressBarDone,
+                  ]}
+                />
+              ))}
+            </View>
+          )}
+
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollBody}>
             {mode === 'create' ? (
               <>
-                <View style={styles.streetBox}>
-                  <Text style={styles.streetLabel}>Via associada</Text>
-                  <Text style={styles.streetValue}>
-                    {principal?.logradouro || 'Via sem denominação'}
-                  </Text>
-                  {principal?.distanciaAoEixoM != null && (
-                    <Text style={styles.streetHint}>
-                      Distância do toque ao eixo: {Math.round(principal.distanciaAoEixoM * 10) / 10} m
-                    </Text>
-                  )}
-                  {segmentoPreview?.temRuasProximas && (segmentoPreview?.candidatos?.length || 0) > 1 && (
-                    <View style={{ marginTop: 6 }}>
-                      <Text style={styles.streetHint}>Vias próximas encontradas:</Text>
-                      <View style={styles.chipsWrap}>
-                        {segmentoPreview.candidatos.map((cand) => {
-                          const ativo = String(cand.featureId) === String(principal?.featureId);
-                          return (
-                            <TouchableOpacity
-                              key={String(cand.featureId)}
-                              style={[styles.chip, ativo && styles.chipActive]}
-                              onPress={() => setFeatureIdPreferido(cand.featureId)}
+                {step === 1 && (
+                  <>
+                    <Text style={styles.stepPrompt}>Escolha a categoria da ocorrência:</Text>
+                    <View style={styles.cardsList}>
+                      {CATEGORIAS_OCORRENCIA.map((cat) => {
+                        const ativo = categoria === cat.id;
+                        return (
+                          <TouchableOpacity
+                            key={cat.id}
+                            style={[
+                              styles.catCard,
+                              ativo && {
+                                borderColor: cat.corCard || COLORS.accent,
+                                backgroundColor: cat.corFundo || '#f0fdf4',
+                              },
+                            ]}
+                            onPress={() => {
+                              setCategoria(cat.id);
+                              setClassificacao(cat.classificacaoPadrao);
+                              setTemporalidade(cat.temporalidadePadrao);
+                            }}
+                          >
+                            <View
+                              style={[
+                                styles.catBadge,
+                                { backgroundColor: cat.corCard || COLORS.accent },
+                              ]}
                             >
-                              <Text style={[styles.chipText, ativo && styles.chipTextActive]}>
-                                {cand.logradouro || `Trecho #${cand.featureId}`} ({Math.round(cand.distanciaAoEixoM ?? 0)} m)
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
+                              <Text style={styles.catBadgeText}>{cat.icone}</Text>
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.catTitle}>{cat.rotulo}</Text>
+                              <Text style={styles.catDesc}>{cat.descricao}</Text>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
-                  )}
-                </View>
-
-                <Text style={styles.fieldLabel}>Tipo de ocorrência</Text>
-                <View style={styles.chipsWrap}>
-                  {CATEGORIAS_OCORRENCIA.map((cat) => {
-                    const ativo = categoria === cat.id;
-                    return (
-                      <TouchableOpacity
-                        key={cat.id}
-                        style={[styles.chip, ativo && styles.chipActive]}
-                        onPress={() => {
-                          setCategoria(cat.id);
-                          setClassificacao(cat.classificacaoPadrao);
-                          setTemporalidade(cat.temporalidadePadrao);
-                          const proxEscopo = obterEscopoPadraoCategoria(cat.id);
-                          setEscopoGeometria(proxEscopo);
-                          if (proxEscopo !== ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
-                            onClearDelim?.();
-                          }
-                        }}
-                      >
-                        <Text style={[styles.chipText, ativo && styles.chipTextActive]}>
-                          {cat.rotulo}
-                        </Text>
+                    <View style={styles.navRow}>
+                      <TouchableOpacity style={styles.primaryBtnFlex} onPress={() => setStep(2)}>
+                        <Text style={styles.primaryBtnText}>Avançar</Text>
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                <Text style={styles.fieldLabel}>Abrangência na via</Text>
-                <View style={styles.rowGap}>
-                  <TouchableOpacity
-                    style={[
-                      styles.halfBtn,
-                      escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO && styles.chipActive,
-                    ]}
-                    onPress={() => {
-                      setEscopoGeometria(ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO);
-                      onClearDelim?.();
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO && styles.chipTextActive,
-                      ]}
-                    >
-                      Ponto localizado
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.halfBtn,
-                      escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && styles.chipActive,
-                    ]}
-                    onPress={() => setEscopoGeometria(ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO)}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && styles.chipTextActive,
-                      ]}
-                    >
-                      Trecho da via
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {escopoGeometria === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO && (
-                  <View style={styles.delimBox}>
-                    <Text style={styles.delimInfo}>
-                      {segmentoDelim?.pontoFim && segmentoDelim?.geometria
-                        ? `Trecho delimitado: ${Math.round(Number(segmentoDelim.extensaoMetros) || 0)} m entre os dois pontos marcados.`
-                        : 'Trecho inteiro da via selecionado (opcionalmente delimite o fim no mapa).'}
-                    </Text>
-                    <TouchableOpacity
-                      style={styles.delimBtn}
-                      onPress={() =>
-                        onStartPickEnd?.({
-                          latitude: principal?.latitude ?? coordinate?.lat,
-                          longitude: principal?.longitude ?? coordinate?.lon,
-                          featureId: principal?.featureId ?? featureIdPreferido ?? null,
-                        })
-                      }
-                    >
-                      <Text style={styles.delimBtnText}>
-                        {segmentoDelim?.pontoFim ? 'Redefinir ponto final no mapa' : 'Delimitar início e fim no mapa'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                    </View>
+                  </>
                 )}
 
-                <Text style={styles.fieldLabel}>Impacto no trajeto</Text>
-                <View style={styles.colList}>
-                  {Object.values(CLASSIFICACOES).map((cls) => {
-                    const meta = CLASSIFICACAO_META[cls];
-                    const ativo = classificacao === cls;
-                    const cor = COR_CLASSIFICACAO[cls] || COLORS.accent;
-                    return (
-                      <TouchableOpacity
-                        key={cls}
-                        style={[styles.clsRow, ativo && { borderColor: cor, backgroundColor: '#f8fafc' }]}
-                        onPress={() => setClassificacao(cls)}
-                      >
-                        <View style={[styles.clsDot, { backgroundColor: cor }]} />
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.clsTitle}>{meta.rotulo}</Text>
-                          <Text style={styles.clsDesc}>{meta.resumo}</Text>
-                        </View>
+                {step === 2 && (
+                  <>
+                    <Text style={styles.stepPrompt}>Como essa ocorrência afeta o deslocamento?</Text>
+                    <View style={styles.colList}>
+                      {Object.values(CLASSIFICACOES).map((cls) => {
+                        const meta = CLASSIFICACAO_META[cls];
+                        const ativo = classificacao === cls;
+                        const cor = COR_CLASSIFICACAO[cls] || COLORS.accent;
+                        return (
+                          <TouchableOpacity
+                            key={cls}
+                            style={[styles.clsRow, ativo && { borderColor: cor, backgroundColor: '#f8fafc' }]}
+                            onPress={() => setClassificacao(cls)}
+                          >
+                            <View style={[styles.clsDot, { backgroundColor: cor }]} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.clsTitle}>{meta.rotulo}</Text>
+                              <Text style={styles.clsDesc}>{meta.resumo}</Text>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <View style={styles.navRow}>
+                      <TouchableOpacity style={styles.navBackBtn} onPress={() => setStep(1)}>
+                        <Text style={styles.secondaryBtnText}>Voltar</Text>
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                      <TouchableOpacity style={styles.primaryBtnFlex} onPress={() => setStep(3)}>
+                        <Text style={styles.primaryBtnText}>Avançar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                )}
 
-                <Text style={styles.fieldLabel}>Duração estimada</Text>
-                <View style={styles.rowGap}>
-                  <TouchableOpacity
-                    style={[
-                      styles.halfBtn,
-                      temporalidade === TEMPORALIDADES.TEMPORARIA && styles.chipActive,
-                    ]}
-                    onPress={() => setTemporalidade(TEMPORALIDADES.TEMPORARIA)}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        temporalidade === TEMPORALIDADES.TEMPORARIA && styles.chipTextActive,
-                      ]}
-                    >
-                      Temporária
+                {step === 3 && (
+                  <>
+                    <Text style={styles.stepPrompt}>Informe se a condição é temporária ou permanente:</Text>
+                    <View style={styles.colList}>
+                      <TouchableOpacity
+                        style={[
+                          styles.durCard,
+                          temporalidade === TEMPORALIDADES.TEMPORARIA && styles.durCardActive,
+                        ]}
+                        onPress={() => setTemporalidade(TEMPORALIDADES.TEMPORARIA)}
+                      >
+                        <Text style={styles.clsTitle}>Temporária</Text>
+                        <Text style={styles.clsDesc}>
+                          Situação passageira (obra, bloqueio pontual ou animal solto).
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          styles.durCard,
+                          temporalidade === TEMPORALIDADES.PERMANENTE && styles.durCardActive,
+                        ]}
+                        onPress={() => setTemporalidade(TEMPORALIDADES.PERMANENTE)}
+                      >
+                        <Text style={styles.clsTitle}>Permanente</Text>
+                        <Text style={styles.clsDesc}>
+                          Característica física da via (escada, declive forte ou piso irregular).
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.navRow}>
+                      <TouchableOpacity style={styles.navBackBtn} onPress={() => setStep(2)}>
+                        <Text style={styles.secondaryBtnText}>Voltar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.primaryBtnFlex} onPress={() => setStep(4)}>
+                        <Text style={styles.primaryBtnText}>Avançar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                )}
+
+                {step === 4 && (
+                  <>
+                    <Text style={styles.stepPrompt}>
+                      Marque o ponto exato sobre uma via no mapa (registro pontual):
                     </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.halfBtn,
-                      temporalidade === TEMPORALIDADES.PERMANENTE && styles.chipActive,
-                    ]}
-                    onPress={() => setTemporalidade(TEMPORALIDADES.PERMANENTE)}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        temporalidade === TEMPORALIDADES.PERMANENTE && styles.chipTextActive,
-                      ]}
+                    <View style={styles.streetBox}>
+                      <Text style={styles.streetLabel}>Local selecionado</Text>
+                      {pontoDefinido ? (
+                        <>
+                          <Text style={styles.streetValue}>
+                            {principal?.logradouro || 'Via identificada no mapa'}
+                          </Text>
+                          <Text style={styles.streetHint}>
+                            Ponto: {Number(latPonto).toFixed(6)}, {Number(lonPonto).toFixed(6)}
+                            {principal?.distanciaAoEixoM != null
+                              ? ` · distância ao eixo: ${Math.round(principal.distanciaAoEixoM * 10) / 10} m`
+                              : ''}
+                          </Text>
+                        </>
+                      ) : (
+                        <Text style={styles.streetHint}>
+                          Nenhum ponto definido ainda. Toque abaixo para posicionar no mapa.
+                        </Text>
+                      )}
+                      {segmentoPreview?.temRuasProximas && (segmentoPreview?.candidatos?.length || 0) > 1 && (
+                        <View style={{ marginTop: 6 }}>
+                          <Text style={styles.streetHint}>Vias próximas encontradas:</Text>
+                          <View style={styles.chipsWrap}>
+                            {segmentoPreview.candidatos.map((cand) => {
+                              const ativo = String(cand.featureId) === String(principal?.featureId);
+                              return (
+                                <TouchableOpacity
+                                  key={String(cand.featureId)}
+                                  style={[styles.chip, ativo && styles.chipActive]}
+                                  onPress={() => setFeatureIdPreferido(cand.featureId)}
+                                >
+                                  <Text style={[styles.chipText, ativo && styles.chipTextActive]}>
+                                    {cand.logradouro || `Trecho #${cand.featureId}`} ({Math.round(cand.distanciaAoEixoM ?? 0)} m)
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      )}
+                    </View>
+
+                    <TouchableOpacity
+                      style={styles.pickMapBtn}
+                      onPress={() => onStartPickPoint?.()}
                     >
-                      Permanente
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                      <Text style={styles.pickMapBtnText}>
+                        {pontoDefinido ? 'Alterar ponto no mapa' : 'Selecionar local no mapa'}
+                      </Text>
+                    </TouchableOpacity>
 
-                <Text style={styles.fieldLabel}>Observação (opcional)</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Ex.: calçada obstruída próximo à esquina"
-                  placeholderTextColor={COLORS.muted}
-                  value={descricao}
-                  onChangeText={setDescricao}
-                  maxLength={240}
-                />
+                    {!!errorText && <Text style={styles.errorText}>{errorText}</Text>}
 
-                {!!errorText && <Text style={styles.errorText}>{errorText}</Text>}
+                    <View style={styles.navRow}>
+                      <TouchableOpacity style={styles.navBackBtn} onPress={() => setStep(3)}>
+                        <Text style={styles.secondaryBtnText}>Voltar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.primaryBtnFlex, !pontoDefinido && styles.disabledBtn]}
+                        disabled={!pontoDefinido}
+                        onPress={() => setStep(5)}
+                      >
+                        <Text style={styles.primaryBtnText}>Avançar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                )}
 
-                <TouchableOpacity
-                  style={[styles.primaryBtn, submitting && styles.disabledBtn]}
-                  disabled={submitting}
-                  onPress={() => {
-                    const escopoNorm = normalizarEscopoGeometria(escopoGeometria, categoria);
-                    const ehSeg = escopoNorm === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
-                    onSubmitCreate?.({
-                      categoria,
-                      classificacao,
-                      temporalidade,
-                      escopoGeometria: escopoNorm,
-                      tipoGeometria: ehSeg ? 'LineString' : 'Point',
-                      descricao: descricao.trim(),
-                      latitude: principal?.latitude ?? coordinate?.lat,
-                      longitude: principal?.longitude ?? coordinate?.lon,
-                      featureIdPreferido: principal?.featureId ?? featureIdPreferido ?? null,
-                      pontoFim: ehSeg ? (segmentoDelim?.pontoFim ?? null) : null,
-                      geometria: ehSeg ? (segmentoDelim?.geometria ?? null) : null,
-                      segmentosAfetados: ehSeg ? (segmentoDelim?.segmentosAfetados ?? null) : null,
-                    });
-                  }}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {submitting ? 'Registrando…' : 'Registrar na via'}
-                  </Text>
-                </TouchableOpacity>
+                {step === 5 && (
+                  <>
+                    <View style={styles.summaryBox}>
+                      <Text style={styles.streetLabel}>Resumo do registro pontual</Text>
+                      <Text style={styles.summaryLine}>
+                        <Text style={styles.summaryBold}>{catSelecionada.rotulo}</Text> · {clsSelecionada.rotulo}
+                      </Text>
+                      <Text style={styles.streetHint}>
+                        Duração: {temporalidade === TEMPORALIDADES.PERMANENTE ? 'Permanente' : 'Temporária'} · Via: {principal?.logradouro || 'Via da rede'}
+                      </Text>
+                      {pontoDefinido && (
+                        <Text style={styles.streetHint}>
+                          Coordenadas: {Number(latPonto).toFixed(6)}, {Number(lonPonto).toFixed(6)}
+                        </Text>
+                      )}
+                    </View>
+
+                    <Text style={styles.fieldLabel}>Observação (opcional)</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Ex.: degrau alto na esquina ou passagem bloqueada"
+                      placeholderTextColor={COLORS.muted}
+                      value={descricao}
+                      onChangeText={setDescricao}
+                      maxLength={240}
+                    />
+
+                    {!!errorText && <Text style={styles.errorText}>{errorText}</Text>}
+
+                    <View style={styles.navRow}>
+                      <TouchableOpacity
+                        style={styles.navBackBtn}
+                        disabled={submitting}
+                        onPress={() => setStep(4)}
+                      >
+                        <Text style={styles.secondaryBtnText}>Voltar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.primaryBtnFlex, (submitting || !pontoDefinido) && styles.disabledBtn]}
+                        disabled={submitting || !pontoDefinido}
+                        onPress={() => {
+                          onSubmitCreate?.({
+                            categoria,
+                            classificacao,
+                            temporalidade,
+                            escopoGeometria: 'ponto',
+                            tipoGeometria: 'Point',
+                            descricao: descricao.trim(),
+                            latitude: latPonto,
+                            longitude: lonPonto,
+                            featureIdPreferido: principal?.featureId ?? featureIdPreferido ?? null,
+                          });
+                        }}
+                      >
+                        <Text style={styles.primaryBtnText}>
+                          {submitting ? 'Registrando…' : 'Registrar ocorrência'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                )}
               </>
             ) : ocorrencia ? (
               <>
@@ -448,7 +531,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.panel,
     borderTopLeftRadius: 14,
     borderTopRightRadius: 14,
-    maxHeight: '86%',
+    maxHeight: '88%',
     borderTopWidth: 1,
     borderColor: COLORS.border,
   },
@@ -466,6 +549,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.text,
   },
+  stepSubtitle: {
+    fontSize: 11.5,
+    color: COLORS.accent,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    gap: 5,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  progressBar: {
+    flex: 1,
+    height: 4,
+    borderRadius: 999,
+    backgroundColor: COLORS.border,
+  },
+  progressBarDone: {
+    backgroundColor: '#86efac',
+  },
+  progressBarActive: {
+    backgroundColor: COLORS.accent,
+  },
   closeBtn: {
     padding: 6,
   },
@@ -480,6 +587,107 @@ const styles = StyleSheet.create({
   scrollBody: {
     padding: 16,
     gap: 10,
+  },
+  stepPrompt: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  cardsList: {
+    gap: 7,
+  },
+  catCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 9,
+    padding: 10,
+    backgroundColor: COLORS.panel,
+  },
+  catBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  catBadgeText: {
+    color: '#ffffff',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  catTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  catDesc: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 1,
+  },
+  durCard: {
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 9,
+    padding: 11,
+    backgroundColor: COLORS.panel,
+    gap: 2,
+  },
+  durCardActive: {
+    borderColor: COLORS.accent,
+    backgroundColor: '#f0fdf4',
+  },
+  pickMapBtn: {
+    borderWidth: 1.5,
+    borderColor: COLORS.accent,
+    borderRadius: 8,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: '#f0fdf4',
+  },
+  pickMapBtnText: {
+    color: COLORS.accent,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  summaryBox: {
+    backgroundColor: COLORS.panel2,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    gap: 3,
+  },
+  summaryLine: {
+    fontSize: 13,
+    color: COLORS.text,
+  },
+  summaryBold: {
+    fontWeight: '700',
+  },
+  navRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 6,
+  },
+  navBackBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingVertical: 11,
+    alignItems: 'center',
+    backgroundColor: COLORS.panel,
+  },
+  primaryBtnFlex: {
+    flex: 1.6,
+    backgroundColor: COLORS.accent,
+    borderRadius: 8,
+    paddingVertical: 11,
+    alignItems: 'center',
   },
   streetBox: {
     backgroundColor: COLORS.panel2,
@@ -515,6 +723,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
+    marginTop: 6,
   },
   chip: {
     borderWidth: 1,
@@ -543,10 +752,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: COLORS.border,
     borderRadius: 8,
-    padding: 9,
+    padding: 10,
     backgroundColor: COLORS.panel,
   },
   clsDot: {
@@ -563,19 +772,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.muted,
   },
-  rowGap: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  halfBtn: {
-    flex: 1,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 8,
-    paddingVertical: 8,
-    backgroundColor: COLORS.panel,
-  },
   input: {
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -590,13 +786,6 @@ const styles = StyleSheet.create({
     color: COLORS.err,
     fontSize: 12,
     fontWeight: '600',
-  },
-  primaryBtn: {
-    backgroundColor: COLORS.accent,
-    borderRadius: 8,
-    paddingVertical: 11,
-    alignItems: 'center',
-    marginTop: 4,
   },
   primaryBtnText: {
     color: '#ffffff',
@@ -688,32 +877,5 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 12.5,
     fontWeight: '600',
-  },
-  delimBox: {
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: '#5eead4',
-    backgroundColor: '#f0fdfa',
-    borderRadius: 8,
-    padding: 9,
-    gap: 6,
-  },
-  delimInfo: {
-    fontSize: 11.5,
-    color: '#0f766e',
-  },
-  delimBtn: {
-    borderWidth: 1,
-    borderColor: '#0d9488',
-    backgroundColor: '#ffffff',
-    borderRadius: 6,
-    paddingVertical: 7,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-  },
-  delimBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#0f766e',
   },
 });

@@ -555,7 +555,7 @@ export function calcularRotaComAlternativas(graph, pontos, options = {}) {
       comparacaoAlternativas: {
         existemAlternativas: false,
         motivoSemAlternativa:
-          'Todas as rotas possíveis cruzam uma ocorrência marcada como "Evita o trecho".',
+          'Todas as rotas possíveis cruzam uma ocorrência marcada como "Evitar passagem".',
         totalOcorrenciasAtivas: contexto.ativas.length,
         totalOcorrenciasConsideradas: contexto.bloqueadas.size + contexto.penalidades.size,
         bloqueadaPorRestricao: true,

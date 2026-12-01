@@ -198,9 +198,9 @@ export function RouteResultPanel({
               <Text style={styles.occRouteItemTitle}>
                 {oc.categoriaLabel || oc.rotuloCategoria || oc.categoria} —{' '}
                 {oc.classificacao === 'evita'
-                  ? 'Evita o trecho'
+                  ? 'Evitar passagem'
                   : oc.classificacao === 'penaliza'
-                    ? 'Aumenta o custo'
+                    ? 'Dificulta a passagem'
                     : 'Informativo'}
               </Text>
               <Text style={styles.occRouteItemSub}>

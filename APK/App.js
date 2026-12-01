@@ -66,7 +66,11 @@ import { carregarCamadaBaseMobile, salvarCamadaBaseMobile } from './src/services
 import { criarServicoCampoMobile } from './src/services/campoMobileService.js';
 import { rotuloIndicadorSync, SYNC_STATUS, TIPO_ROTA, reconstruirRespostaRotaDeRegistro } from './src/campo/modeloCampo.js';
 import { criarLoggerSistema } from './src/campo/loggerSistema.js';
-import { criarRegistroRuaNaoOficial } from './src/campo/ruasNaoOficiais.js';
+import {
+  criarRegistroRuaNaoOficial,
+  extrairPrimeiroPontoGeometria,
+  selecionarFeicaoRuaNoMapa,
+} from './src/campo/ruasNaoOficiais.js';
 import { ehOcorrenciaPontual } from './src/ocorrencias/regras.js';
 import { exportarRuasNaoOficiaisMobile, exportarPacoteLogsMobile } from './src/services/mobileLogsExport.js';
 import { UnofficialStreetModal } from './src/components/UnofficialStreetModal.js';
@@ -164,24 +168,23 @@ export default function App() {
     visible: false,
     mode: 'create',
     draftKey: null,
+    initialStep: 1,
     segmentoPreview: null,
-    segmentoDelim: null,
     coordinate: null,
     ocorrencia: null,
     submitting: false,
     errorText: null,
   });
-  const [pickingOccurrenceEnd, setPickingOccurrenceEnd] = useState(false);
-  const occDelimInicioRef = useRef(null);
 
   // Estado de ruas/passagens não oficiais locais & logs do sistema
   const [ruasNaoOficiais, setRuasNaoOficiais] = useState([]);
-  const [drawingStreet, setDrawingStreet] = useState(false);
-  const [draftStreetVertices, setDraftStreetVertices] = useState([]);
+  const [selectingStreet, setSelectingStreet] = useState(false);
+  const [draftStreetPreview, setDraftStreetPreview] = useState(null);
   const [streetModal, setStreetModal] = useState({
     visible: false,
     mode: 'create',
     rua: null,
+    preview: null,
     submitting: false,
     errorText: null,
   });
@@ -701,6 +704,10 @@ export default function App() {
       return;
     }
     const ponto = lista.pontos.find((p) => p.id === id);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setPickingOccurrence(false);
+    setPickingRouteObs(false);
     setPickingId(id);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
     setStatus(
@@ -1089,16 +1096,35 @@ export default function App() {
   const handleStartPickOccurrence = () => {
     Keyboard.dismiss();
     setPickingId(null);
-    setDrawingStreet(false);
-    setDraftStreetVertices([]);
-    setPickingOccurrenceEnd(false);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setPickingRouteObs(false);
+    setPickingOccurrence(false);
+    setOccModal({
+      visible: true,
+      mode: 'create',
+      draftKey: `occ_${Date.now()}`,
+      initialStep: 1,
+      segmentoPreview: null,
+      coordinate: null,
+      ocorrencia: null,
+      submitting: false,
+      errorText: null,
+    });
+    setStatus('Selecione a categoria e os detalhes da ocorrência.', 'idle');
+  };
+
+  const handleStartPickOccurrencePoint = () => {
+    setOccModal((prev) => ({ ...prev, visible: false, errorText: null }));
+    setPickingId(null);
+    setSelectingStreet(false);
+    setPickingRouteObs(false);
     setPickingOccurrence(true);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
-    setStatus('Toque sobre uma rua no mapa para registrar uma ocorrência.', 'busy');
+    setStatus('Toque sobre a via no mapa para marcar o local exato da ocorrência.', 'busy');
   };
 
   const handleMapPickOccurrence = async ({ lon, lat }) => {
-    setPickingOccurrence(false);
     setStatus('Identificando o segmento viário…', 'busy');
     try {
       const seg = await ocorrenciasServiceRef.current.associarSegmento({
@@ -1106,71 +1132,31 @@ export default function App() {
         longitude: lon,
       });
       if (!seg?.ok) {
+        setPickingOccurrence(true);
         setStatus(seg?.message || 'Toque mais próximo de uma via mapeada (até 45 m).', 'err');
         return;
       }
-      setOccModal({
-        visible: true,
-        mode: 'create',
-        draftKey: `occ_${Date.now()}`,
-        segmentoPreview: seg,
-        segmentoDelim: null,
-        coordinate: { lon, lat },
-        ocorrencia: null,
-        submitting: false,
-        errorText: null,
-      });
-      setStatus(`Via identificada: ${seg.principal?.logradouro || 'Trecho viário'}.`, 'idle');
-    } catch (err) {
-      loggerRef.current?.error('ocorrencias', 'identificar_trecho_falha', 'Falha ao identificar trecho da via.', err);
-      setStatus(err?.message || 'Não foi possível identificar a via.', 'err');
-    }
-  };
-
-  const handleStartPickOccurrenceEnd = (inicio) => {
-    occDelimInicioRef.current = inicio || null;
-    setOccModal((prev) => ({ ...prev, visible: false }));
-    setPickingOccurrence(false);
-    setPickingOccurrenceEnd(true);
-    setSheetState(ESTADOS_SHEET.COLLAPSED);
-    setStatus('Toque no mapa para definir o ponto final do trecho da ocorrência.', 'busy');
-  };
-
-  const handleMapPickOccurrenceEnd = async ({ lon, lat }) => {
-    setPickingOccurrenceEnd(false);
-    const inicio = occDelimInicioRef.current;
-    if (!inicio) {
-      setOccModal((prev) => ({ ...prev, visible: true }));
-      return;
-    }
-    setStatus('Calculando trecho delimitado na via…', 'busy');
-    try {
-      const seg = await ocorrenciasServiceRef.current.associarSegmento({
-        latitude: inicio.latitude,
-        longitude: inicio.longitude,
-        pontoFim: { latitude: lat, longitude: lon },
-        featureIdPreferido: inicio.featureId,
-      });
-      if (!seg?.ok) {
-        setStatus(seg?.message || 'Não foi possível delimitar o trecho até o ponto tocado.', 'err');
-        setOccModal((prev) => ({ ...prev, visible: true }));
-        return;
-      }
+      setPickingOccurrence(false);
       setOccModal((prev) => ({
         ...prev,
         visible: true,
-        segmentoDelim: {
-          pontoFim: seg.pontoFim || { latitude: lat, longitude: lon },
-          geometria: seg.geometria || null,
-          segmentosAfetados: seg.segmentosAfetados || null,
-          extensaoMetros: seg.extensaoMetros ?? null,
-        },
+        mode: 'create',
+        initialStep: 4,
+        segmentoPreview: seg,
+        coordinate: { lon, lat },
+        errorText: null,
       }));
-      setStatus('Trecho delimitado para a ocorrência.', 'ok');
+      setStatus(`Via identificada: ${seg.principal?.logradouro || 'Trecho viário'}.`, 'idle');
     } catch (err) {
-      loggerRef.current?.error('ocorrencias', 'delimitar_trecho_falha', 'Falha ao delimitar trecho.', err);
-      setOccModal((prev) => ({ ...prev, visible: true }));
-      setStatus(err?.message || 'Falha ao delimitar trecho.', 'err');
+      loggerRef.current?.error('ocorrencias', 'identificar_trecho_falha', 'Falha ao identificar trecho da via.', err);
+      setPickingOccurrence(false);
+      setOccModal((prev) => ({
+        ...prev,
+        visible: true,
+        initialStep: 4,
+        errorText: err?.message || 'Não foi possível identificar a via.',
+      }));
+      setStatus(err?.message || 'Não foi possível identificar a via.', 'err');
     }
   };
 
@@ -1183,6 +1169,8 @@ export default function App() {
     setOccModal({
       visible: true,
       mode: 'detail',
+      draftKey: null,
+      initialStep: 1,
       segmentoPreview: null,
       coordinate: null,
       ocorrencia: occ,
@@ -1633,16 +1621,15 @@ export default function App() {
           setOcorrencias([]);
           ocorrenciasRef.current = [];
           setRuasNaoOficiais([]);
-          setDrawingStreet(false);
-          setDraftStreetVertices([]);
+          setSelectingStreet(false);
+          setDraftStreetPreview(null);
           setPickingOccurrence(false);
-          setPickingOccurrenceEnd(false);
           setOccModal({
             visible: false,
             mode: 'detail',
             draftKey: null,
+            initialStep: 1,
             segmentoPreview: null,
-            segmentoDelim: null,
             coordinate: null,
             ocorrencia: null,
             submitting: false,
@@ -1652,6 +1639,7 @@ export default function App() {
             visible: false,
             mode: 'create',
             rua: null,
+            preview: null,
             submitting: false,
             errorText: null,
           });
@@ -1802,6 +1790,8 @@ export default function App() {
     }
     setPickingId(null);
     setPickingOccurrence(false);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
     setPickingRouteObs(true);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
     setStatus('Toque no mapa para marcar o local da observação da rota.', 'busy');
@@ -1960,56 +1950,77 @@ export default function App() {
 
   // ─────────────── Ruas não oficiais & Logs diagnósticos ───────────────
 
-  const handleStartDrawStreet = () => {
+  const handleStartSelectStreet = () => {
     Keyboard.dismiss();
     setPickingId(null);
     setPickingOccurrence(false);
-    setPickingOccurrenceEnd(false);
     setPickingRouteObs(false);
-    setDrawingStreet(true);
-    setDraftStreetVertices([]);
+    setDraftStreetPreview(null);
+    setSelectingStreet(true);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
-    loggerRef.current?.info('ruas_nao_oficiais', 'iniciar_desenho', 'Modo de desenho de rua não oficial iniciado.');
-    setStatus('Toque no mapa para adicionar pontos da rua não oficial.', 'busy');
+    loggerRef.current?.info('ruas_nao_oficiais', 'iniciar_selecao', 'Modo de seleção em 1 clique de rua não oficial iniciado.');
+    setStatus('Toque sobre uma rua no mapa para adicionar como não oficial.', 'busy');
   };
 
-  const handleAddStreetVertex = ({ lon, lat }) => {
-    setDraftStreetVertices((prev) => [
-      ...prev,
-      [Number(lon.toFixed(6)), Number(lat.toFixed(6))],
-    ]);
-  };
-
-  const handleUndoStreetVertex = () => {
-    setDraftStreetVertices((prev) => prev.slice(0, -1));
-  };
-
-  const handleCancelDrawStreet = () => {
-    setDrawingStreet(false);
-    setDraftStreetVertices([]);
-    setStatus('Desenho de rua não oficial cancelado.', 'idle');
-  };
-
-  const handleFinishDrawStreet = () => {
-    if (draftStreetVertices.length < 2) {
-      setStatus('Marque pelo menos 2 pontos no mapa antes de finalizar.', 'err');
+  const handleSelectStreetAtCoordinate = ({ lon, lat }) => {
+    const res = selecionarFeicaoRuaNoMapa(networkFeatures, {
+      lon,
+      lat,
+      toleranciaMetros: 35,
+    });
+    if (!res.ok) {
+      loggerRef.current?.warn('ruas_nao_oficiais', 'selecao_sem_via', res.message || 'Nenhuma via encontrada sob o toque.');
+      setStatus(res.message || 'Nenhuma rua encontrada perto desse ponto. Toque diretamente sobre um traço de via.', 'err');
       return;
     }
-    setDrawingStreet(false);
+    setSelectingStreet(false);
+    setDraftStreetPreview(res);
     setStreetModal({
       visible: true,
       mode: 'create',
       rua: null,
+      preview: res,
       submitting: false,
       errorText: null,
     });
+    loggerRef.current?.info('ruas_nao_oficiais', 'feicao_selecionada', 'Via selecionada em 1 clique.', {
+      featureId: res.featureId,
+      codLog: res.codLog,
+      totalVertices: res.totalVertices,
+    });
+    setStatus(`Via selecionada (${res.totalVertices} vértices). Informe o nome e salve localmente.`, 'ok');
   };
 
-  const handleSubmitCreateStreet = async ({ nome, observacao }) => {
+  const handleReselectStreet = () => {
+    setStreetModal({
+      visible: false,
+      mode: 'create',
+      rua: null,
+      preview: null,
+      submitting: false,
+      errorText: null,
+    });
+    setDraftStreetPreview(null);
+    setSelectingStreet(true);
+    setSheetState(ESTADOS_SHEET.COLLAPSED);
+    setStatus('Toque sobre outra rua no mapa.', 'busy');
+  };
+
+  const handleCancelSelectStreet = () => {
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setStatus('Seleção de rua não oficial cancelada.', 'idle');
+  };
+
+  const handleSubmitCreateStreet = async ({ nome, observacao, geometria }) => {
+    const previewAtual = streetModal.preview || draftStreetPreview;
     const resCriacao = criarRegistroRuaNaoOficial({
       nome,
       observacao,
-      coordenadas: draftStreetVertices,
+      geometria: geometria || previewAtual?.geometry || previewAtual?.geometria,
+      featureIdOrigem: previewAtual?.featureId ?? null,
+      codLogOrigem: previewAtual?.codLog ?? null,
+      logradouroOrigem: previewAtual?.logradouro ?? '',
       origem: 'apk',
     });
     if (!resCriacao.ok) {
@@ -2020,8 +2031,15 @@ export default function App() {
     setStreetModal((prev) => ({ ...prev, submitting: true, errorText: null }));
     try {
       await campoServiceRef.current?.salvarRuaNaoOficial?.(resCriacao.registro);
-      setDraftStreetVertices([]);
-      setStreetModal({ visible: false, mode: 'create', rua: null, submitting: false, errorText: null });
+      setDraftStreetPreview(null);
+      setStreetModal({
+        visible: false,
+        mode: 'create',
+        rua: null,
+        preview: null,
+        submitting: false,
+        errorText: null,
+      });
       await refreshCampoUi();
       loggerRef.current?.info('ruas_nao_oficiais', 'rua_salva', 'Rua não oficial registrada localmente.', {
         id: resCriacao.registro.id,
@@ -2047,6 +2065,7 @@ export default function App() {
       visible: true,
       mode: 'detail',
       rua,
+      preview: null,
       submitting: false,
       errorText: null,
     });
@@ -2474,6 +2493,7 @@ export default function App() {
             onStartPickOccurrence={handleStartPickOccurrence}
             onCancelPickOccurrence={() => {
               setPickingOccurrence(false);
+              setOccModal((prev) => (prev.mode === 'create' ? { ...prev, visible: true, initialStep: 4 } : prev));
               setStatus('Pronto', 'idle');
             }}
             onMapPickOccurrence={handleMapPickOccurrence}
@@ -2492,20 +2512,12 @@ export default function App() {
             }}
             onMapPickRouteObs={handleMapPickRouteObs}
             onRouteObservationClick={handleOpenRouteObservationDetail}
-            pickingOccurrenceEnd={pickingOccurrenceEnd}
-            onCancelPickOccurrenceEnd={() => {
-              setPickingOccurrenceEnd(false);
-              setOccModal((prev) => ({ ...prev, visible: true }));
-            }}
-            onMapPickOccurrenceEnd={handleMapPickOccurrenceEnd}
             unofficialStreets={ruasNaoOficiais}
-            draftStreetVertices={draftStreetVertices}
-            drawingStreet={drawingStreet}
-            onStartDrawStreet={handleStartDrawStreet}
-            onAddStreetVertex={handleAddStreetVertex}
-            onUndoStreetVertex={handleUndoStreetVertex}
-            onFinishDrawStreet={handleFinishDrawStreet}
-            onCancelDrawStreet={handleCancelDrawStreet}
+            draftStreetGeometry={draftStreetPreview?.geometry || draftStreetPreview?.geometria || null}
+            selectingStreet={selectingStreet}
+            onStartSelectStreet={handleStartSelectStreet}
+            onSelectStreetAtCoordinate={handleSelectStreetAtCoordinate}
+            onCancelSelectStreet={handleCancelSelectStreet}
             onUnofficialStreetClick={handleUnofficialStreetClick}
           />
 
@@ -2742,9 +2754,9 @@ export default function App() {
               logsResumo={logsResumo}
               exportandoLogs={exportandoLogs}
               logsFeedback={logsFeedback}
-              onStartDrawStreet={handleStartDrawStreet}
+              onStartSelectStreet={handleStartSelectStreet}
               onFocusRua={(rua) => {
-                const c = rua?.geometria?.coordinates?.[0];
+                const c = extrairPrimeiroPontoGeometria(rua?.geometria);
                 if (c) {
                   garantirMapaVisivel();
                   mapRef.current?.centerPoint(c[0], c[1]);
@@ -2762,16 +2774,15 @@ export default function App() {
           visible={occModal.visible}
           mode={occModal.mode}
           draftKey={occModal.draftKey}
+          initialStep={occModal.initialStep}
           segmentoPreview={occModal.segmentoPreview}
-          segmentoDelim={occModal.segmentoDelim}
           coordinate={occModal.coordinate}
           ocorrencia={occModal.ocorrencia}
           usuarioId={usuarioId}
           submitting={occModal.submitting}
           errorText={occModal.errorText}
           onClose={() => setOccModal((prev) => ({ ...prev, visible: false }))}
-          onStartPickEnd={handleStartPickOccurrenceEnd}
-          onClearDelim={() => setOccModal((prev) => ({ ...prev, segmentoDelim: null }))}
+          onStartPickPoint={handleStartPickOccurrencePoint}
           onSubmitCreate={handleSubmitCreateOccurrence}
           onInteract={handleInteractOccurrence}
           onFocusCoordinate={(coord) => {
@@ -2784,14 +2795,16 @@ export default function App() {
         <UnofficialStreetModal
           visible={streetModal.visible}
           mode={streetModal.mode}
-          vertices={draftStreetVertices}
+          preview={streetModal.preview}
+          geometry={streetModal.preview?.geometry || streetModal.preview?.geometria || draftStreetPreview?.geometry || null}
           rua={streetModal.rua}
           submitting={streetModal.submitting}
           errorText={streetModal.errorText}
           onClose={() => {
-            setStreetModal((prev) => ({ ...prev, visible: false }));
-            if (streetModal.mode === 'create') setDraftStreetVertices([]);
+            setStreetModal((prev) => ({ ...prev, visible: false, preview: null }));
+            if (streetModal.mode === 'create') setDraftStreetPreview(null);
           }}
+          onReselect={handleReselectStreet}
           onSubmitCreate={handleSubmitCreateStreet}
           onExportGeoJson={handleExportRuasGeoJson}
           onDeleteRua={handleDeleteStreet}

@@ -7,6 +7,7 @@ export function UnofficialStreetsAndLogsSection({
   logsResumo = { total: 0, erros: 0, avisos: 0 },
   exportandoLogs = false,
   logsFeedback = null,
+  onStartSelectStreet,
   onStartDrawStreet,
   onFocusRua,
   onExportRuasGeoJson,
@@ -14,6 +15,7 @@ export function UnofficialStreetsAndLogsSection({
   onExportLogsZip,
 }) {
   const [ruasExpanded, setRuasExpanded] = useState(false);
+  const iniciarSelecao = onStartSelectStreet || onStartDrawStreet;
 
   return (
     <View style={styles.container}>
@@ -43,8 +45,8 @@ export function UnofficialStreetsAndLogsSection({
             <Text style={styles.hint}>
               Registro local apenas visual e exportável em GeoJSON (não altera a malha viária oficial).
             </Text>
-            <TouchableOpacity style={styles.drawBtn} onPress={onStartDrawStreet}>
-              <Text style={styles.drawBtnText}>+ Registrar rua no mapa</Text>
+            <TouchableOpacity style={styles.drawBtn} onPress={iniciarSelecao}>
+              <Text style={styles.drawBtnText}>+ Adicionar rua pelo mapa</Text>
             </TouchableOpacity>
             {ruasNaoOficiais.length === 0 ? (
               <Text style={styles.emptyText}>Nenhuma rua não oficial registrada localmente.</Text>

@@ -370,14 +370,16 @@ test('Componentes JSX RoutePreferencesSection, OccurrenceModal e RouteResultPane
     },
     routeAlternatives: [
       { id: 'alt-a', rotulo: 'Rota evitando escadaria', distance: 250, diferencaMetros: 50, ocorrenciasNoTrajeto: [] },
-      { id: 'alt-b', rotulo: 'Rota mais curta', distance: 200, diferencaMetros: 0, ocorrenciasNoTrajeto: [{ id: 'occ-9', categoriaLabel: 'Escadaria', classificacao: 'penaliza', logradouro: 'Rua X' }] },
+      { id: 'alt-b', rotulo: 'Rota mais curta', distance: 200, diferencaMetros: 0, ocorrenciasNoTrajeto: [{ id: 'occ-9', categoriaLabel: 'Escadaria', classificacao: 'penaliza', logradouro: 'Rua X' }, { id: 'occ-10', categoriaLabel: 'Obstrução de passagem', classificacao: 'evita', logradouro: 'Rua Y' }] },
     ],
     selectedRouteId: 'alt-b',
     onSelectAlternative: (id) => { selecionada = id; },
   });
   const altText = extrairTexto(altTree);
   assert.match(altText, /Rotas alternativas\s*\(\s*2\s*\)/);
-  assert.match(altText, /Ocorrências no trajeto\s*\(\s*1\s*\)/);
+  assert.match(altText, /Ocorrências no trajeto\s*\(\s*2\s*\)/);
+  assert.match(altText, /Dificulta a passagem/);
+  assert.match(altText, /Evitar passagem/);
 
   const errTree = resultMod.RouteResultPanel({
     routeError: { title: 'Trajeto bloqueado', message: 'Bloqueio na via.', bloqueadaPorRestricao: true },

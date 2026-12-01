@@ -987,6 +987,12 @@ export function criarDriverSqliteCore({ sqlite, nomeBanco = NOME_BANCO_SQLITE } 
       )) || [];
       return rows.map((row) => {
         const geometria = safeParse(row.geometria_json, null);
+        const totalPontos =
+          geometria?.type === 'MultiLineString' && Array.isArray(geometria.coordinates)
+            ? geometria.coordinates.reduce((acc, parte) => acc + (Array.isArray(parte) ? parte.length : 0), 0)
+            : Array.isArray(geometria?.coordinates)
+              ? geometria.coordinates.length
+              : 0;
         return {
           id: row.id,
           nome: row.nome,
@@ -994,11 +1000,18 @@ export function criarDriverSqliteCore({ sqlite, nomeBanco = NOME_BANCO_SQLITE } 
           geometria,
           geometry: geometria,
           extensaoMetros: Number(row.extensao_metros || 0),
+          totalPontos,
           dataRegistro: row.data_registro,
           origem: row.origem || 'apk',
           atualizadoEm: row.atualizado_em,
         };
-      }).filter((r) => r.geometria?.type === 'LineString' && Array.isArray(r.geometria.coordinates) && r.geometria.coordinates.length >= 2);
+      }).filter((r) => {
+        const g = r.geometria;
+        if (!g || !Array.isArray(g.coordinates)) return false;
+        if (g.type === 'LineString') return g.coordinates.length >= 2;
+        if (g.type === 'MultiLineString') return g.coordinates.some((p) => Array.isArray(p) && p.length >= 2);
+        return false;
+      });
     },
 
     async deleteRuaNaoOficial(id) {

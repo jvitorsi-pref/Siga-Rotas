@@ -209,6 +209,32 @@ test('APK SQLite real: ruas não oficiais, logs_sistema, SAF ZIP/GeoJSON export 
       },
     };
 
+    // MultiLineString é salvo e recarregado preservando todos os vértices no SQLite
+    const ruaMulti = criarRegistroRuaNaoOficial({
+      nome: 'Passagem MultiLine',
+      geometria: {
+        type: 'MultiLineString',
+        coordinates: [
+          [
+            [-46.532, -23.662],
+            [-46.5315, -23.6622],
+            [-46.531, -23.662],
+          ],
+          [
+            [-46.5315, -23.6622],
+            [-46.5315, -23.6616],
+          ],
+        ],
+      },
+    });
+    assert.equal(ruaMulti.ok, true);
+    await svc.salvarRuaNaoOficial(ruaMulti.registro);
+    const listaComMulti = await svc.listarRuasNaoOficiais();
+    assert.equal(listaComMulti.length, 2);
+    const multiLida = listaComMulti.find((r) => r.id === ruaMulti.registro.id);
+    assert.equal(multiLida.geometria.type, 'MultiLineString');
+    assert.equal(ruasNaoOficiaisApk.contarVerticesGeometria(multiLida.geometria), 5);
+
     const resGeoJson = await exportarRuasNaoOficiaisMobileCore({
       ruas,
       fileSystem: fakeFs,
@@ -231,6 +257,7 @@ test('APK SQLite real: ruas não oficiais, logs_sistema, SAF ZIP/GeoJSON export 
     const zipBytes = Uint8Array.from(Buffer.from(zipB64, 'base64'));
     const zipEntries = lerZipStore(zipBytes);
     assert.ok(zipEntries['logs.json']);
+    assert.ok(zipEntries['logs.txt']);
     assert.ok(zipEntries['ruas_nao_oficiais.geojson']);
     assert.match(decodificarUtf8(zipEntries['logs.txt']), /Logger APK iniciado/);
 
@@ -287,46 +314,103 @@ test('OcorrenciasMobileService: limparDadosLocais propaga falhas de remoção e 
   await assert.rejects(() => svcErro.limparDadosLocais(), /falha AsyncStorage/);
 });
 
-test('APK mapa e componentes UI: ruas não oficiais, logs ZIP, delimitação de trecho e mapa WebView/Canvas', () => {
+test('APK mapa e componentes UI: seleção 1-clique, fluxo pontual de 5 passos, logs ZIP e mapa WebView/Canvas', () => {
   const enviados = [];
   const sync = criarSincronizacaoMapa((cmd) => enviados.push(cmd));
+  const geomMulti = {
+    type: 'MultiLineString',
+    coordinates: [
+      [[-46.53, -23.66], [-46.531, -23.661], [-46.532, -23.661]],
+      [[-46.531, -23.661], [-46.531, -23.662]],
+    ],
+  };
   sync.atualizar({
     ready: true,
     visible: true,
     session: 1,
-    unofficialStreets: [{ id: 'r1', nome: 'Beco Novo', geometria: { type: 'LineString', coordinates: [[-46.53, -23.66], [-46.531, -23.661]] } }],
-    draftStreetVertices: [[-46.53, -23.66]],
+    unofficialStreets: [{ id: 'r1', nome: 'Beco Novo', geometria: geomMulti }],
+    draftStreetGeometry: geomMulti,
   });
   assert.ok(enviados.some((c) => c.type === 'SET_UNOFFICIAL_STREETS'));
-  assert.ok(enviados.some((c) => c.type === 'SET_DRAFT_STREET'));
+  assert.ok(enviados.some((c) => c.type === 'SET_DRAFT_STREET' && c.geometry?.type === 'MultiLineString' && c.fit === true));
 
   assert.match(MAP_HTML, /SET_UNOFFICIAL_STREETS/);
   assert.match(MAP_HTML, /SET_DRAFT_STREET/);
   assert.match(MAP_HTML, /UNOFFICIAL_STREET_CLICK/);
-  assert.match(MAP_HTML, /Point/);
+  assert.match(MAP_HTML, /\.map--picking/);
+  assert.match(MAP_HTML, /MultiLineString/);
 
   const { OccurrenceModal } = carregarComponente('../src/components/OccurrenceModal.js');
   const { UnofficialStreetModal } = carregarComponente('../src/components/UnofficialStreetModal.js');
   const { UnofficialStreetsAndLogsSection } = carregarComponente('../src/components/UnofficialStreetsAndLogsSection.js');
 
-  const occTree = OccurrenceModal({
-    visible: true,
-    mode: 'create',
-    draftKey: 'd1',
-    segmentoPreview: { principal: { featureId: 1, logradouro: 'Rua X' }, ponto: { latitude: -23.66, longitude: -46.53 } },
-    coordinate: { lon: -46.53, lat: -23.66 },
-    usuarioId: 'u1',
-  });
-  const occText = coletarTextos(occTree).join(' ');
-  assert.match(occText, /Sinalizar ocorrência na via/);
-  assert.match(occText, /Delimitar início e fim no mapa/);
+  const occPasso1 = coletarTextos(
+    OccurrenceModal({ visible: true, mode: 'create', draftKey: 'd1', initialStep: 1, usuarioId: 'u1' }),
+  ).join(' ');
+  assert.match(occPasso1, /Sinalizar ocorrência na via/);
+  assert.match(occPasso1, /Passo\s*1\s*de\s*5/);
+  assert.doesNotMatch(occPasso1, /Delimitar início e fim no mapa/);
+
+  const occPasso2 = coletarTextos(
+    OccurrenceModal({ visible: true, mode: 'create', draftKey: 'd1', initialStep: 2, usuarioId: 'u1' }),
+  ).join(' ');
+  assert.match(occPasso2, /Informativo/);
+  assert.match(occPasso2, /Dificulta a passagem/);
+  assert.match(occPasso2, /Evitar passagem/);
+
+  const occPasso4 = coletarTextos(
+    OccurrenceModal({
+      visible: true,
+      mode: 'create',
+      draftKey: 'd1',
+      initialStep: 4,
+      segmentoPreview: { principal: { featureId: 1, logradouro: 'Rua X', latitude: -23.66, longitude: -46.53 } },
+      coordinate: { lon: -46.53, lat: -23.66 },
+      usuarioId: 'u1',
+    }),
+  ).join(' ');
+  assert.match(occPasso4, /Alterar ponto no mapa/);
+  assert.match(occPasso4, /Rua X/);
+
+  const occPasso5 = coletarTextos(
+    OccurrenceModal({
+      visible: true,
+      mode: 'create',
+      draftKey: 'd1',
+      initialStep: 5,
+      segmentoPreview: { principal: { featureId: 1, logradouro: 'Rua X', latitude: -23.66, longitude: -46.53 } },
+      coordinate: { lon: -46.53, lat: -23.66 },
+      usuarioId: 'u1',
+    }),
+  ).join(' ');
+  assert.match(occPasso5, /Registrar ocorrência/);
+
+  const selApk = ruasNaoOficiaisApk.selecionarFeicaoRuaNoMapa(
+    [{ type: 'Feature', properties: { ID: 12, COD_LOG: 5510, NOM_LOGRADOURO: 'TRAVESSA TESTE' }, geometry: geomMulti }],
+    { lon: -46.531, lat: -23.661, toleranciaMetros: 45 },
+  );
+  assert.equal(selApk.ok, true);
+  assert.equal(selApk.naoOficialCartografia, false);
+  assert.equal(selApk.totalVertices, 5);
 
   const streetTree = UnofficialStreetModal({
     visible: true,
     mode: 'create',
-    vertices: [[-46.53, -23.66], [-46.531, -23.661]],
+    onReselect: () => {},
+    preview: {
+      featureId: 12,
+      codLog: 0,
+      naoOficialCartografia: true,
+      logradouro: 'RUA NÃO OFICIALIZADA',
+      extensaoMetros: 88,
+      totalVertices: 5,
+      geometry: geomMulti,
+    },
   });
-  assert.match(coletarTextos(streetTree).join(' '), /Registrar rua \/ passagem não oficial/);
+  const streetText = coletarTextos(streetTree).join(' ');
+  assert.match(streetText, /Adicionar rua não oficial/);
+  assert.match(streetText, /5\s+vértice\(s\) preservados/);
+  assert.match(streetText, /Escolher outra/);
 
   const secTree = UnofficialStreetsAndLogsSection({
     ruasNaoOficiais: [{ id: 'r1', nome: 'Travessa Verde', extensaoMetros: 42 }],
@@ -336,9 +420,16 @@ test('APK mapa e componentes UI: ruas não oficiais, logs ZIP, delimitação de 
   assert.match(secText, /Ruas não oficiais \(\s*1\s*\)/);
   assert.match(secText, /Exportar logs e diagnóstico \(\.zip\)/);
   assert.match(secText, /Exportar GeoJSON/);
+  const secSrc = readFileSync(new URL('../src/components/UnofficialStreetsAndLogsSection.js', import.meta.url), 'utf8');
+  assert.match(secSrc, /Adicionar rua pelo mapa/);
+
+  const mapSrc = readFileSync(new URL('../src/components/RoadNetworkMap.js', import.meta.url), 'utf8');
+  assert.match(mapSrc, /Adicionar rua/);
+  assert.doesNotMatch(mapSrc, /pickingOccurrenceEnd/);
 
   const appSrc = readFileSync(new URL('../App.js', import.meta.url), 'utf8');
   assert.match(appSrc, /ErrorUtils/);
   assert.match(appSrc, /limparServidorLocalSeConectado/);
   assert.match(appSrc, /UnofficialStreetsAndLogsSection/);
+  assert.match(appSrc, /selecionarFeicaoRuaNoMapa/);
 });
