@@ -66,6 +66,11 @@ export const MAP_HTML = `<!DOCTYPE html>
     height: 100%;
     background: #ffffff;
   }
+  .map--picking,
+  .map--picking *,
+  #fallback-canvas.map--picking {
+    cursor: crosshair !important;
+  }
   #fallback-zoom {
     display: none;
     position: absolute;
@@ -131,6 +136,9 @@ export const MAP_HTML = `<!DOCTYPE html>
     routeObservations: [],
     occurrences: [],
     occCategoryFilter: null,
+    unofficialStreets: [],
+    draftStreetVertices: [],
+    draftStreetGeometry: null,
     visits: [],
     showOccurrences: true,
     position: null,
@@ -143,7 +151,13 @@ export const MAP_HTML = `<!DOCTYPE html>
   function corOcorrencia(classificacao) {
     if (classificacao === 'evita' || classificacao === 'bloqueio_total') return '#dc2626';
     if (classificacao === 'penaliza' || classificacao === 'penalidade_severa') return '#d97706';
-    return '#0284c7';
+    return '#2563eb';
+  }
+  function atualizarClassePickingMapa(ativo) {
+    var m = document.getElementById('map');
+    var c = document.getElementById('fallback-canvas');
+    if (m && m.classList) m.classList.toggle('map--picking', !!ativo);
+    if (c && c.classList) c.classList.toggle('map--picking', !!ativo);
   }
   function glifoCategoria(categoria) {
     var mapa = {
@@ -439,9 +453,65 @@ export const MAP_HTML = `<!DOCTYPE html>
       zIndex: 19,
       style: function (feature) {
         var c = corOcorrencia(feature.get('classificacao'));
+        var gType = feature.getGeometry && feature.getGeometry().getType && feature.getGeometry().getType();
+        if (gType === 'Point') {
+          return new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 17,
+              fill: new ol.style.Fill({ color: 'rgba(255,255,255,0.22)' }),
+              stroke: new ol.style.Stroke({ color: c, width: 2.5 })
+            })
+          });
+        }
         return [
           new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.9)', width: 9, lineCap: 'round', lineJoin: 'round' }) }),
           new ol.style.Style({ stroke: new ol.style.Stroke({ color: c, width: 5, lineCap: 'round', lineJoin: 'round' }) })
+        ];
+      }
+    });
+    var unofficialStreetsSource = new ol.source.Vector({ features: [] });
+    var unofficialStreetsLayer = new ol.layer.Vector({
+      source: unofficialStreetsSource,
+      zIndex: 17,
+      style: function (feature, resolution) {
+        var nome = (feature.get && feature.get('nome')) || '';
+        var st = [
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(255,255,255,0.92)', width: 5.5, lineCap: 'round', lineJoin: 'round' }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#0d9488', width: 3, lineCap: 'round', lineJoin: 'round', lineDash: [8, 5] }) })
+        ];
+        if (nome && resolution < 2.5 && ol.style && ol.style.Text) {
+          st.push(new ol.style.Style({
+            text: new ol.style.Text({
+              text: nome,
+              placement: 'line',
+              font: '600 11px sans-serif',
+              fill: new ol.style.Fill({ color: '#0f766e' }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 3 })
+            })
+          }));
+        }
+        return st;
+      }
+    });
+    var draftStreetSource = new ol.source.Vector({ features: [] });
+    var draftStreetLayer = new ol.layer.Vector({
+      source: draftStreetSource,
+      zIndex: 28,
+      style: function (feature) {
+        var gType = feature.getGeometry && feature.getGeometry().getType && feature.getGeometry().getType();
+        if (gType === 'Point') {
+          return new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 6,
+              fill: new ol.style.Fill({ color: '#0f766e' }),
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
+            })
+          });
+        }
+        return [
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: 'rgba(6,182,212,0.34)', width: 13, lineCap: 'round', lineJoin: 'round' }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#ffffff', width: 7.5, lineCap: 'round', lineJoin: 'round' }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#0d9488', width: 4.5, lineCap: 'round', lineJoin: 'round' }) })
         ];
       }
     });
@@ -458,16 +528,16 @@ export const MAP_HTML = `<!DOCTYPE html>
         if (inner && inner.length > 1) {
           var temBloqueio = inner.some(function (it) { return it.get('classificacao') === 'evita'; });
           var temSevera = inner.some(function (it) { return it.get('classificacao') === 'penaliza'; });
-          var corCl = temBloqueio ? '#dc2626' : (temSevera ? '#d97706' : '#0284c7');
+          var corCl = temBloqueio ? '#dc2626' : (temSevera ? '#d97706' : '#2563eb');
           return new ol.style.Style({
             image: new ol.style.Circle({
-              radius: 13,
+              radius: 11,
               fill: new ol.style.Fill({ color: corCl }),
-              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.5 })
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
             }),
             text: new ol.style.Text({
               text: String(inner.length),
-              font: 'bold 11px sans-serif',
+              font: 'bold 10px sans-serif',
               fill: new ol.style.Fill({ color: '#ffffff' })
             })
           });
@@ -477,13 +547,13 @@ export const MAP_HTML = `<!DOCTYPE html>
         var glyph = glifoCategoria(target.get('categoria'));
         return new ol.style.Style({
           image: new ol.style.Circle({
-            radius: 10,
+            radius: 8.5,
             fill: new ol.style.Fill({ color: corOcorrencia(cls) }),
-            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2 })
           }),
           text: new ol.style.Text({
             text: glyph,
-            font: 'bold 11px sans-serif',
+            font: 'bold 10px sans-serif',
             fill: new ol.style.Fill({ color: '#ffffff' })
           })
         });
@@ -580,12 +650,14 @@ export const MAP_HTML = `<!DOCTYPE html>
       }
     });
 
+    map.addLayer(unofficialStreetsLayer);
     map.addLayer(altRouteLayer);
     map.addLayer(occSegmentLayer);
     map.addLayer(gpsTrailLayer);
     map.addLayer(occLayer);
     map.addLayer(visitLayer);
     map.addLayer(routeObsLayer);
+    map.addLayer(draftStreetLayer);
     map.addLayer(positionAccuracyLayer);
 
     var geojson = new ol.format.GeoJSON({
@@ -645,6 +717,14 @@ export const MAP_HTML = `<!DOCTYPE html>
         });
         if (clicadaAlt && clicadaAlt.get && clicadaAlt.get('altId')) {
           postToRN({ type: 'ALT_ROUTE_CLICK', id: clicadaAlt.get('altId') });
+          return;
+        }
+        var clicadaRua = map.forEachFeatureAtPixel(evt.pixel, function (feat) { return feat; }, {
+          layerFilter: function (layer) { return layer === unofficialStreetsLayer; },
+          hitTolerance: 10
+        });
+        if (clicadaRua && clicadaRua.get && clicadaRua.get('ruaId')) {
+          postToRN({ type: 'UNOFFICIAL_STREET_CLICK', id: clicadaRua.get('ruaId') });
           return;
         }
       }
@@ -773,6 +853,7 @@ export const MAP_HTML = `<!DOCTYPE html>
         aplicarCamadaBase(msg.mode);
       } else if (msg.type === 'SET_PICKING') {
         state.picking = !!msg.picking;
+        atualizarClassePickingMapa(state.picking);
       } else if (msg.type === 'SET_ALT_ROUTES') {
         altRouteSource.clear();
         var alts = msg.altRoutes || [];
@@ -790,12 +871,73 @@ export const MAP_HTML = `<!DOCTYPE html>
         var hSegs = msg.segments || [];
         for (var hi = 0; hi < hSegs.length; hi++) {
           var hs = hSegs[hi];
-          if (!hs || !hs.geometry || !hs.geometry.coordinates || hs.geometry.coordinates.length < 2) continue;
+          if (!hs || !hs.geometry) continue;
+          if (hs.geometry.type === 'Point' && Array.isArray(hs.geometry.coordinates) && hs.geometry.coordinates.length >= 2) {
+            occSegmentSource.addFeature(geojson.readFeature({
+              type: 'Feature',
+              properties: { classificacao: hs.classificacao || 'informativo' },
+              geometry: hs.geometry
+            }));
+            continue;
+          }
+          if (!hs.geometry.coordinates || hs.geometry.coordinates.length < 2) continue;
           occSegmentSource.addFeature(geojson.readFeature({
             type: 'Feature',
             properties: { classificacao: hs.classificacao || 'informativo' },
             geometry: hs.geometry
           }));
+        }
+      } else if (msg.type === 'SET_UNOFFICIAL_STREETS') {
+        state.unofficialStreets = msg.streets || [];
+        unofficialStreetsSource.clear();
+        for (var usi = 0; usi < state.unofficialStreets.length; usi++) {
+          var ust = state.unofficialStreets[usi];
+          var ug = ust && (ust.geometria || ust.geometry);
+          if (!ug || !Array.isArray(ug.coordinates)) continue;
+          if (ug.type === 'LineString' && ug.coordinates.length < 2) continue;
+          if (ug.type === 'MultiLineString' && !ug.coordinates.length) continue;
+          unofficialStreetsSource.addFeature(geojson.readFeature({
+            type: 'Feature',
+            properties: { ruaId: ust.id, nome: ust.nome || '' },
+            geometry: ug
+          }));
+        }
+      } else if (msg.type === 'SET_DRAFT_STREET') {
+        state.draftStreetVertices = msg.vertices || [];
+        state.draftStreetGeometry = msg.geometry || null;
+        draftStreetSource.clear();
+        if (state.draftStreetGeometry && Array.isArray(state.draftStreetGeometry.coordinates) && state.draftStreetGeometry.coordinates.length) {
+          draftStreetSource.addFeature(geojson.readFeature({
+            type: 'Feature',
+            geometry: state.draftStreetGeometry
+          }));
+          if (state.draftStreetGeometry.type === 'LineString' && state.draftStreetGeometry.coordinates.length >= 2) {
+            draftStreetSource.addFeature(new ol.Feature({
+              geometry: new ol.geom.Point(ol.proj.fromLonLat(state.draftStreetGeometry.coordinates[0]))
+            }));
+            draftStreetSource.addFeature(new ol.Feature({
+              geometry: new ol.geom.Point(ol.proj.fromLonLat(state.draftStreetGeometry.coordinates[state.draftStreetGeometry.coordinates.length - 1]))
+            }));
+          }
+          if (msg.fit) {
+            var dsExt = draftStreetSource.getExtent();
+            if (isExtentValid(dsExt)) {
+              map.getView().fit(dsExt, { padding: calcularPaddingFit(56), maxZoom: 18, duration: 340 });
+            }
+          }
+        } else {
+          var dPts = state.draftStreetVertices;
+          if (dPts.length >= 2) {
+            draftStreetSource.addFeature(geojson.readFeature({
+              type: 'Feature',
+              geometry: { type: 'LineString', coordinates: dPts }
+            }));
+          }
+          for (var dpi = 0; dpi < dPts.length; dpi++) {
+            draftStreetSource.addFeature(new ol.Feature({
+              geometry: new ol.geom.Point(ol.proj.fromLonLat(dPts[dpi]))
+            }));
+          }
         }
       } else if (msg.type === 'SET_OCCURRENCES') {
         state.occurrences = msg.occurrences || [];
@@ -1038,10 +1180,38 @@ export const MAP_HTML = `<!DOCTYPE html>
     }
     ctx.setLineDash([]);
 
-    // Segmentos destacados por ocorrências
+    // Ruas não oficiais registradas localmente (apenas visual/exportação)
+    for (var uri = 0; uri < state.unofficialStreets.length; uri++) {
+      var uItem = state.unofficialStreets[uri];
+      if (!uItem || !uItem.geometria) continue;
+      var uLines = geometryLines(uItem.geometria);
+      for (var ul2 = 0; ul2 < uLines.length; ul2++) {
+        ctx.beginPath(); drawRing(uLines[ul2]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = 5 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([8 * dpr, 5 * dpr]);
+        ctx.beginPath(); drawRing(uLines[ul2]);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 2.8 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Segmentos ou pontos destacados por ocorrências
     for (var hsi = 0; hsi < state.highlightSegments.length; hsi++) {
       var hSeg = state.highlightSegments[hsi];
       if (!hSeg || !hSeg.geometry) continue;
+      if (hSeg.geometry.type === 'Point' && Array.isArray(hSeg.geometry.coordinates)) {
+        var hPt = lonLatToXY(hSeg.geometry.coordinates[0], hSeg.geometry.coordinates[1]);
+        ctx.beginPath();
+        ctx.arc(hPt[0], hPt[1], 16 * dpr, 0, Math.PI * 2);
+        ctx.strokeStyle = corOcorrencia(hSeg.classificacao);
+        ctx.lineWidth = 2.5 * dpr;
+        ctx.stroke();
+        continue;
+      }
       var hLines = geometryLines(hSeg.geometry);
       for (var hl = 0; hl < hLines.length; hl++) {
         ctx.beginPath(); drawRing(hLines[hl]);
@@ -1083,6 +1253,48 @@ export const MAP_HTML = `<!DOCTYPE html>
       }
     }
     ctx.setLineDash([]); ctx.globalAlpha = 1;
+
+    // Prévia de rua não oficial selecionada no mapa
+    if (state.draftStreetGeometry && state.draftStreetGeometry.coordinates && state.draftStreetGeometry.coordinates.length) {
+      var dsLines = geometryLines(state.draftStreetGeometry);
+      for (var dsl = 0; dsl < dsLines.length; dsl++) {
+        ctx.beginPath(); drawRing(dsLines[dsl]);
+        ctx.strokeStyle = 'rgba(6,182,212,0.34)'; ctx.lineWidth = 12 * dpr; ctx.stroke();
+        ctx.beginPath(); drawRing(dsLines[dsl]);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 7 * dpr; ctx.stroke();
+        ctx.beginPath(); drawRing(dsLines[dsl]);
+        ctx.strokeStyle = '#0d9488'; ctx.lineWidth = 4.2 * dpr; ctx.stroke();
+      }
+      if (state.draftStreetGeometry.type === 'LineString' && state.draftStreetGeometry.coordinates.length >= 2) {
+        var c0 = lonLatToXY(state.draftStreetGeometry.coordinates[0][0], state.draftStreetGeometry.coordinates[0][1]);
+        var cN = lonLatToXY(state.draftStreetGeometry.coordinates[state.draftStreetGeometry.coordinates.length - 1][0], state.draftStreetGeometry.coordinates[state.draftStreetGeometry.coordinates.length - 1][1]);
+        for (var dci = 0; dci < 2; dci++) {
+          var cp = dci === 0 ? c0 : cN;
+          ctx.beginPath(); ctx.arc(cp[0], cp[1], 5.5 * dpr, 0, Math.PI * 2);
+          ctx.fillStyle = '#0f766e'; ctx.fill();
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2 * dpr; ctx.stroke();
+        }
+      }
+    } else if (state.draftStreetVertices && state.draftStreetVertices.length) {
+      if (state.draftStreetVertices.length >= 2) {
+        ctx.setLineDash([6 * dpr, 4 * dpr]);
+        ctx.beginPath(); drawRing(state.draftStreetVertices);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 3 * dpr;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      for (var dv = 0; dv < state.draftStreetVertices.length; dv++) {
+        var dvPt = lonLatToXY(state.draftStreetVertices[dv][0], state.draftStreetVertices[dv][1]);
+        ctx.beginPath();
+        ctx.arc(dvPt[0], dvPt[1], 5.5 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = '#0f766e';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2 * dpr;
+        ctx.stroke();
+      }
+    }
 
     // Marcadores
     for (var m = 0; m < state.markers.length; m++) {
@@ -1172,14 +1384,14 @@ export const MAP_HTML = `<!DOCTYPE html>
         if (!oc || ocLoc.latitude == null || ocLoc.longitude == null) continue;
         var op = lonLatToXY(ocLoc.longitude, ocLoc.latitude);
         ctx.beginPath();
-        ctx.arc(op[0], op[1], 10 * dpr, 0, Math.PI * 2);
+        ctx.arc(op[0], op[1], 8.5 * dpr, 0, Math.PI * 2);
         ctx.fillStyle = corOcorrencia(oc.classificacao);
         ctx.fill();
-        ctx.lineWidth = 2.2 * dpr;
+        ctx.lineWidth = 2 * dpr;
         ctx.strokeStyle = '#ffffff';
         ctx.stroke();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold ' + Math.round(11 * dpr) + 'px sans-serif';
+        ctx.font = 'bold ' + Math.round(10 * dpr) + 'px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(glifoCategoria(oc.categoria), op[0], op[1]);
@@ -1444,11 +1656,22 @@ export const MAP_HTML = `<!DOCTYPE html>
       }
     } else if (msg.type === 'SET_PICKING') {
       state.picking = !!msg.picking;
+      atualizarClassePickingMapa(state.picking);
     } else if (msg.type === 'SET_ALT_ROUTES') {
       state.altRoutes = msg.altRoutes || [];
       draw();
     } else if (msg.type === 'SET_HIGHLIGHT_SEGMENTS') {
       state.highlightSegments = msg.segments || [];
+      draw();
+    } else if (msg.type === 'SET_UNOFFICIAL_STREETS') {
+      state.unofficialStreets = msg.streets || [];
+      draw();
+    } else if (msg.type === 'SET_DRAFT_STREET') {
+      state.draftStreetVertices = msg.vertices || [];
+      state.draftStreetGeometry = msg.geometry || null;
+      if (msg.fit && state.draftStreetGeometry) {
+        fitGeometries([state.draftStreetGeometry]);
+      }
       draw();
     } else if (msg.type === 'SET_OCCURRENCES') {
       state.occurrences = msg.occurrences || [];

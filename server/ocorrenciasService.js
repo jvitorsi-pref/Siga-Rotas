@@ -152,4 +152,14 @@ export class OcorrenciasService {
       return res;
     });
   }
+
+  async limpar() {
+    return this._enqueue(async () => {
+      await this._carregarSeNecessario();
+      const removidas = this.ocorrencias.length;
+      this.ocorrencias = [];
+      await this._persistir();
+      return { ok: true, removidas };
+    });
+  }
 }

@@ -37,32 +37,45 @@ export const ACOES_COLABORATIVAS = Object.freeze({
   CONTESTAR: 'contestar',
 });
 
+export const ESCOPOS_GEOMETRIA_OCORRENCIA = Object.freeze({
+  PONTO: 'ponto',
+  SEGMENTO: 'segmento',
+});
+
+export const TIPOS_GEOMETRIA_OCORRENCIA = Object.freeze({
+  POINT: 'Point',
+  LINE_STRING: 'LineString',
+});
+
 export const CLASSIFICACAO_META = Object.freeze({
   [CLASSIFICACOES.INFORMATIVO]: Object.freeze({
     id: CLASSIFICACOES.INFORMATIVO,
     rotulo: 'Informativo',
-    resumo: 'Exibe o aviso no mapa e no trajeto sem alterar a rota.',
+    resumo: 'Apenas informativo para o agente, sem penalidade adicional na rota.',
     cor: '#2563eb',
     fundo: 'rgba(37, 99, 235, 0.12)',
-    borda: 'rgba(37, 99, 235, 0.38)',
+    borda: 'rgba(37, 99, 235, 0.4)',
+    icone: 'ℹ️',
     badge: 'i',
   }),
   [CLASSIFICACOES.PENALIZA]: Object.freeze({
     id: CLASSIFICACOES.PENALIZA,
-    rotulo: 'Aumenta o custo',
-    resumo: 'Adiciona penalidade ao trecho para preferir desvios razoáveis.',
-    cor: '#b45309',
-    fundo: 'rgba(180, 83, 9, 0.12)',
-    borda: 'rgba(180, 83, 9, 0.4)',
+    rotulo: 'Dificulta a passagem',
+    resumo: 'Passagem possível, mas com dificuldade (subida, escada, terreno irregular).',
+    cor: '#d97706',
+    fundo: 'rgba(217, 119, 6, 0.13)',
+    borda: 'rgba(217, 119, 6, 0.42)',
+    icone: '⚠️',
     badge: '!',
   }),
   [CLASSIFICACOES.EVITA]: Object.freeze({
     id: CLASSIFICACOES.EVITA,
-    rotulo: 'Evita o trecho',
-    resumo: 'Impede o uso deste segmento quando a restrição for aplicável.',
-    cor: '#cf222e',
-    fundo: 'rgba(207, 34, 46, 0.12)',
-    borda: 'rgba(207, 34, 46, 0.42)',
+    rotulo: 'Evitar passagem',
+    resumo: 'Passagem não recomendada; o roteamento prioriza desviar deste local.',
+    cor: '#dc2626',
+    fundo: 'rgba(220, 38, 38, 0.12)',
+    borda: 'rgba(220, 38, 38, 0.42)',
+    icone: '⛔',
     badge: '×',
   }),
 });
@@ -71,12 +84,18 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
   Object.freeze({
     id: 'escada',
     rotulo: 'Escada',
+    descricao: 'Escadaria ou degraus no percurso',
     grupo: 'acesso',
-    icone: '🪜',
+    icone: '≡',
     simbolo: 'ESC',
     glifo: '≡',
+    cor: '#b45309',
+    corCard: '#b45309',
+    fundo: 'rgba(217, 119, 6, 0.12)',
+    corFundo: 'rgba(217, 119, 6, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: null,
     penalidadeMetros: 220,
     plural: 'escadas',
@@ -85,12 +104,18 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
   Object.freeze({
     id: 'rua_ingreme',
     rotulo: 'Rua íngreme',
+    descricao: 'Subida ou descida acentuada na via',
     grupo: 'relevo',
-    icone: '⛰️',
+    icone: '▲',
     simbolo: 'ING',
     glifo: '↗',
+    cor: '#ea580c',
+    corCard: '#ea580c',
+    fundo: 'rgba(234, 88, 12, 0.12)',
+    corFundo: 'rgba(234, 88, 12, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: null,
     penalidadeMetros: 180,
     plural: 'ruas íngremes',
@@ -99,12 +124,18 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
   Object.freeze({
     id: 'animais',
     rotulo: 'Animais',
+    descricao: 'Animais soltos ou com risco na passagem',
     grupo: 'seguranca',
-    icone: '🐕',
+    icone: '!',
     simbolo: 'ANI',
     glifo: '!',
+    cor: '#d97706',
+    corCard: '#d97706',
+    fundo: 'rgba(245, 158, 11, 0.13)',
+    corFundo: 'rgba(245, 158, 11, 0.13)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: 7 * 24,
     penalidadeMetros: 180,
     plural: 'locais com animais na via',
@@ -113,12 +144,18 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
   Object.freeze({
     id: 'terreno_irregular',
     rotulo: 'Terreno irregular',
+    descricao: 'Piso irregular, pedras, barro ou pavimento danificado',
     grupo: 'superficie',
-    icone: '🪨',
+    icone: '≈',
     simbolo: 'TER',
     glifo: '≈',
+    cor: '#7c3aed',
+    corCard: '#7c3aed',
+    fundo: 'rgba(124, 58, 237, 0.12)',
+    corFundo: 'rgba(124, 58, 237, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: null,
     penalidadeMetros: 160,
     plural: 'trechos com terreno irregular',
@@ -127,12 +164,18 @@ export const CATEGORIAS_OCORRENCIA = Object.freeze([
   Object.freeze({
     id: 'obstrucao_passagem',
     rotulo: 'Obstrução de passagem',
+    descricao: 'Via interditada, obra, portão ou bloqueio',
     grupo: 'interdicao',
-    icone: '🚧',
+    icone: '✕',
     simbolo: 'OBS',
     glifo: '✕',
+    cor: '#dc2626',
+    corCard: '#dc2626',
+    fundo: 'rgba(220, 38, 38, 0.12)',
+    corFundo: 'rgba(220, 38, 38, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.EVITA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
+    escopoPadrao: ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO,
     ttlHoras: 14 * 24,
     penalidadeMetros: 420,
     plural: 'obstruções de passagem',
@@ -146,9 +189,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Escadaria (registro anterior)',
     rotuloBase: 'Escadaria',
     equivalente: 'escada',
-    icone: '🪜',
+    icone: '≡',
     simbolo: 'ESC',
     glifo: '≡',
+    cor: '#b45309',
+    corCard: '#b45309',
+    fundo: 'rgba(217, 119, 6, 0.12)',
+    corFundo: 'rgba(217, 119, 6, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
     ttlHoras: null,
@@ -160,9 +207,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Passagem estreita (registro anterior)',
     rotuloBase: 'Passagem estreita',
     equivalente: 'obstrucao_passagem',
-    icone: '↔️',
+    icone: '⇥',
     simbolo: 'EST',
     glifo: '⇥',
+    cor: '#d97706',
+    corCard: '#d97706',
+    fundo: 'rgba(217, 119, 6, 0.12)',
+    corFundo: 'rgba(217, 119, 6, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
     ttlHoras: null,
@@ -174,9 +225,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Buracos (registro anterior)',
     rotuloBase: 'Buracos',
     equivalente: 'terreno_irregular',
-    icone: '🕳️',
+    icone: '●',
     simbolo: 'BUR',
     glifo: '●',
+    cor: '#7c3aed',
+    corCard: '#7c3aed',
+    fundo: 'rgba(124, 58, 237, 0.12)',
+    corFundo: 'rgba(124, 58, 237, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 14 * 24,
@@ -188,9 +243,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Alagamento (registro anterior)',
     rotuloBase: 'Alagamento',
     equivalente: 'obstrucao_passagem',
-    icone: '🌊',
+    icone: '∿',
     simbolo: 'ALA',
     glifo: '∿',
+    cor: '#dc2626',
+    corCard: '#dc2626',
+    fundo: 'rgba(220, 38, 38, 0.12)',
+    corFundo: 'rgba(220, 38, 38, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.EVITA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 48,
@@ -202,9 +261,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Obra ou bloqueio (registro anterior)',
     rotuloBase: 'Obra ou bloqueio',
     equivalente: 'obstrucao_passagem',
-    icone: '🚧',
+    icone: '✕',
     simbolo: 'OBR',
     glifo: '✕',
+    cor: '#dc2626',
+    corCard: '#dc2626',
+    fundo: 'rgba(220, 38, 38, 0.12)',
+    corFundo: 'rgba(220, 38, 38, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.EVITA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 30 * 24,
@@ -216,9 +279,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Calçada inexistente (registro anterior)',
     rotuloBase: 'Calçada inexistente',
     equivalente: 'terreno_irregular',
-    icone: '🚶',
+    icone: '!',
     simbolo: 'CAL',
     glifo: '!',
+    cor: '#2563eb',
+    corCard: '#2563eb',
+    fundo: 'rgba(37, 99, 235, 0.12)',
+    corFundo: 'rgba(37, 99, 235, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.INFORMATIVO,
     temporalidadePadrao: TEMPORALIDADES.PERMANENTE,
     ttlHoras: null,
@@ -230,9 +297,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Obstáculo (registro anterior)',
     rotuloBase: 'Obstáculo',
     equivalente: 'obstrucao_passagem',
-    icone: '⚠️',
+    icone: '▲',
     simbolo: 'OBS',
     glifo: '▲',
+    cor: '#d97706',
+    corCard: '#d97706',
+    fundo: 'rgba(217, 119, 6, 0.12)',
+    corFundo: 'rgba(217, 119, 6, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.PENALIZA,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 7 * 24,
@@ -244,9 +315,13 @@ export const CATEGORIAS_LEGADO = Object.freeze({
     rotulo: 'Outras condições (registro anterior)',
     rotuloBase: 'Outras condições',
     equivalente: null,
-    icone: '📌',
+    icone: '•',
     simbolo: 'OUT',
     glifo: '•',
+    cor: '#475569',
+    corCard: '#475569',
+    fundo: 'rgba(71, 85, 105, 0.12)',
+    corFundo: 'rgba(71, 85, 105, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.INFORMATIVO,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 7 * 24,
@@ -289,9 +364,13 @@ export function obterCategoriaExibicao(id) {
     rotulo: `${chave} (registro anterior)`,
     rotuloBase: chave,
     equivalente: null,
-    icone: '📌',
+    icone: '•',
     simbolo: 'ANT',
     glifo: '•',
+    cor: '#475569',
+    corCard: '#475569',
+    fundo: 'rgba(71, 85, 105, 0.12)',
+    corFundo: 'rgba(71, 85, 105, 0.12)',
     classificacaoPadrao: CLASSIFICACOES.INFORMATIVO,
     temporalidadePadrao: TEMPORALIDADES.TEMPORARIA,
     ttlHoras: 7 * 24,
@@ -330,3 +409,30 @@ export function validarClassificacao(valor) {
 export function obterClassificacaoMeta(valor) {
   return CLASSIFICACAO_META[valor] || CLASSIFICACAO_META[CLASSIFICACOES.INFORMATIVO];
 }
+
+export function obterEscopoPadraoCategoria(categoriaId) {
+  const cat = obterCategoriaExibicao(categoriaId);
+  if (cat?.escopoPadrao === ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO) {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  if (cat?.escopoPadrao === ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO) {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+  }
+  const id = String(categoriaId || '').trim();
+  if (id === 'escadaria' || id === 'passagem_estreita' || id === 'calcada_inexistente' || id === 'alagamento' || id === 'obra_bloqueio') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+}
+
+export function normalizarEscopoGeometria(valor, categoriaId = null) {
+  const txt = String(valor || '').trim().toLowerCase();
+  if (txt === 'linestring' || txt === 'segmento' || txt === 'trecho' || txt === 'linha') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.SEGMENTO;
+  }
+  if (txt === 'point' || txt === 'ponto' || txt === 'pontual') {
+    return ESCOPOS_GEOMETRIA_OCORRENCIA.PONTO;
+  }
+  return obterEscopoPadraoCategoria(categoriaId);
+}
+

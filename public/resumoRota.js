@@ -17,12 +17,12 @@ export function resumoRota(data = {}) {
   if (['otimizada', 'saida_curta'].includes(data.modo)) {
     const metodo = data.otimizacao?.metodo;
     const metodos = {
-      exato: 'método exato (Held-Karp)',
-      'exato (desempate: saída curta)': 'método exato (Held-Karp, desempate pela saída curta)',
-      heuristico: 'método heurístico (vizinho mais próximo + 2-opt; sem garantia de ótimo global)',
-      trivial: 'ordem trivial, sem busca de permutações',
+      exato: 'melhor sequência calculada automaticamente',
+      'exato (desempate: saída curta)': 'melhor sequência calculada (começando pela parada mais próxima)',
+      heuristico: 'sequência aproximada para muitas paradas (pode não ser a mais curta)',
+      trivial: 'ordem direta dos pontos',
     };
-    partes.push(Object.prototype.hasOwnProperty.call(metodos, metodo) ? metodos[metodo] : 'método de otimização não informado');
+    partes.push(Object.prototype.hasOwnProperty.call(metodos, metodo) ? metodos[metodo] : 'forma de cálculo não informada');
     const c = data.comparacao;
     if (Number.isFinite(c?.economia) && Number.isFinite(c?.economiaPercentual)) {
       const e = Math.abs(c.economia), p = Math.abs(c.economiaPercentual);

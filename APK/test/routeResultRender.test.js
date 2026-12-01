@@ -16,10 +16,10 @@ function render(props){
 }
 test('APK: JSX real apresenta método/economia e preserva distância, sequência e trechos',()=>{
  const routeResult={modo:'otimizada',distance:100,sequenciaCompleta:['A','B','A'],legs:[{de:'A',para:'B',distance:50},{de:'B',para:'A',retorno:true,distance:50}],otimizacao:{metodo:'exato'},comparacao:{economia:25,economiaPercentual:20}};
- const before=structuredClone(routeResult),text=render({routeResult});assert.ok(text.includes(resumoRota(routeResult)));assert.match(text,/Held-Karp/);assert.match(text,/economia 25 m/);assert.match(text,/Retorno à origem/);assert.deepEqual(routeResult,before);
+ const before=structuredClone(routeResult),text=render({routeResult});assert.ok(text.includes(resumoRota(routeResult)));assert.match(text,/melhor sequência calculada automaticamente/);assert.match(text,/economia 25 m/);assert.match(text,/Retorno à origem/);assert.doesNotMatch(text,/Held-Karp|Nós na rota/);assert.deepEqual(routeResult,before);
 });
 test('APK: JSX real não promete ótimo global nem inventa economia quando ela está ausente',()=>{
- const text=render({routeResult:{modo:'otimizada',distance:10,otimizacao:{metodo:'heuristico'}}});assert.match(text,/sem garantia de ótimo global/);assert.match(text,/comparação.*indisponível/);assert.doesNotMatch(text,/economia 0/);
+ const text=render({routeResult:{modo:'otimizada',distance:10,otimizacao:{metodo:'heuristico'}}});assert.match(text,/pode não ser a mais curta/);assert.match(text,/comparação.*indisponível/);assert.doesNotMatch(text,/economia 0/);
 });
 test('APK: erro de rota não recebe resumo de otimização bem-sucedida',()=>{
  const text=render({routeResult:{modo:'otimizada',distance:10},routeError:{title:'Sem caminho',message:'Trecho indisponível'}});assert.match(text,/Trecho indisponível/);assert.doesNotMatch(text,/Ordem otimizada/);

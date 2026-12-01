@@ -6,11 +6,11 @@ export function testarResumo(plataforma, {rotuloModo,resumoRota}) {
   assert.match(resumoRota({modo:'usuario'}),/sequência informada foi respeitada/);assert.equal(rotuloModo('saida_curta'),'Ordem otimizada (saída curta)');assert.equal(rotuloModo('outro'),'Modo não informado');
  });
  test(`${plataforma}: método e economia vêm do resultado sem modificar dados`,()=>{
-  const r=base(),before=structuredClone(r),text=resumoRota(r);assert.match(text,/método exato \(Held-Karp\)/);assert.match(text,/economia 25 m \(12,5 %\)/);assert.deepEqual(r,before);
+  const r=base(),before=structuredClone(r),text=resumoRota(r);assert.match(text,/melhor sequência calculada automaticamente/);assert.match(text,/economia 25 m \(12,5 %\)/);assert.deepEqual(r,before);
  });
- test(`${plataforma}: heurística não promete ótimo global; desconhecido e trivial não viram Held-Karp`,()=>{
-  for(const [metodo,regex] of [['heuristico',/sem garantia de ótimo global/],['trivial',/sem busca de permutações/],['outro',/não informado/]]) assert.match(resumoRota({...base(),otimizacao:{metodo}}),regex);
-  assert.match(resumoRota({...base(),modo:'saida_curta',otimizacao:{metodo:'exato (desempate: saída curta)'}}),/desempate pela saída curta/);
+ test(`${plataforma}: heurística não promete ótimo global; desconhecido e trivial não viram método exato`,()=>{
+  for(const [metodo,regex] of [['heuristico',/pode não ser a mais curta/],['trivial',/ordem direta dos pontos/],['outro',/não informada/]]) assert.match(resumoRota({...base(),otimizacao:{metodo}}),regex);
+  assert.match(resumoRota({...base(),modo:'saida_curta',otimizacao:{metodo:'exato (desempate: saída curta)'}}),/começando pela parada mais próxima/);
  });
  test(`${plataforma}: fechamento A duplicado não gera empate com ordem falsamente alterada`,()=>{
   const r=base();r.comparacao={economia:0,economiaPercentual:-0};r.sequencia=['A','B','C'];r.sequenciaCompleta=['A','B','C','A'];assert.doesNotMatch(resumoRota(r),/ordem mudou/);assert.doesNotMatch(resumoRota(r),/-0/);

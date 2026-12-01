@@ -13,6 +13,7 @@
  */
 
 import { buildEdgeIndex } from '../core/graph.js';
+import { dist } from '../core/geo.js';
 import { calcularRotaComParadas } from '../core/rotaParadas.js';
 import {
   CLASSIFICACOES,
@@ -22,8 +23,11 @@ import {
 import { MODOS_PREFERENCIA, normalizarPreferencias } from './preferencias.js';
 import {
   atualizarExpiracoes,
-  localizarArestasDaOcorrencia,
+  ehOcorrenciaPontual,
+  interpolarPontoNaAresta,
   ocorrenciaInfluenciaCalculo,
+  recortarSubtrechoAresta,
+  resolverImpactosOcorrenciaNoGrafo,
 } from './regras.js';
 
 function parseSegmentEdgeId(segId) {
@@ -65,6 +69,7 @@ export function extrairArestasDaRota(rota) {
 
 export function resumirOcorrencia(occ, impacto = null) {
   const cat = obterCategoriaExibicao(occ.categoria);
+  const pontual = ehOcorrenciaPontual(occ);
   return {
     id: occ.id,
     categoria: occ.categoria,
@@ -75,9 +80,14 @@ export function resumirOcorrencia(occ, impacto = null) {
     penalidadeMetros: impacto?.penalidadeMetros ?? occ.penalidadeMetros ?? 0,
     status: occ.status,
     temporalidade: occ.temporalidade,
+    tipoGeometria: pontual ? 'Point' : 'LineString',
+    geometria: occ.geometria || null,
     logradouro: occ.localizacao?.logradouro || '',
+    featureId: occ.localizacao?.featureId ?? null,
     latitude: occ.localizacao?.latitude ?? null,
     longitude: occ.localizacao?.longitude ?? null,
+    extensaoAfetadaM: occ.localizacao?.extensaoAfetadaM ?? null,
+    segmentosAfetados: occ.localizacao?.segmentosAfetados ?? null,
     descricao: occ.descricao || '',
     confirmacoes: occ.contadores?.confirmacoes ?? 1,
     ultimaConfirmacaoEm: occ.ultimaConfirmacaoEm || occ.criadoEm || null,
@@ -86,7 +96,7 @@ export function resumirOcorrencia(occ, impacto = null) {
 
 /**
  * Constrói índice de impacto por aresta e, quando necessário, um grafo derivado
- * com penalidades/bloqueios aplicados à adjacência.
+ * com penalidades/bloqueios aplicados exatamente ao ponto ou segmento afetado.
  */
 export function construirGrafoDerivado(graph, ocorrenciasRaw = [], preferenciasRaw = {}, agora = Date.now()) {
   const preferencias = normalizarPreferencias(preferenciasRaw);
@@ -98,26 +108,175 @@ export function construirGrafoDerivado(graph, ocorrenciasRaw = [], preferenciasR
       o.status !== STATUS_OCORRENCIA.EXPIRADA,
   );
 
+  // Coleta impactos por aresta original (com intervalo [inicioM, fimM])
+  const impactosPorAresta = new Map(); // edgeId -> Array<{ occ, impacto, inicioM, fimM, completo }>
+  for (const occ of ativas) {
+    const impacto = ocorrenciaInfluenciaCalculo(occ, preferencias, agora);
+    const locImpactos = resolverImpactosOcorrenciaNoGrafo(graph, occ);
+    for (const item of locImpactos) {
+      if (!impactosPorAresta.has(item.edgeId)) impactosPorAresta.set(item.edgeId, []);
+      impactosPorAresta.get(item.edgeId).push({
+        occ,
+        impacto,
+        inicioM: item.inicioM,
+        fimM: item.fimM,
+        completo: item.completo,
+      });
+    }
+  }
+
   const mapaArestas = new Map(); // edgeId -> Array<{ occ, impacto }>
   const penalidades = new Map(); // edgeId -> { penalidade, ocorrencias[] }
   const bloqueadas = new Map();  // edgeId -> Array<occ>
 
-  for (const occ of ativas) {
-    const impacto = ocorrenciaInfluenciaCalculo(occ, preferencias, agora);
-    const arestas = localizarArestasDaOcorrencia(graph, occ);
-    for (const edge of arestas) {
-      if (!mapaArestas.has(edge.id)) mapaArestas.set(edge.id, []);
-      mapaArestas.get(edge.id).push({ occ, impacto });
+  // Verifica quais arestas precisam ser subdivididas (impacto pontual/parcial)
+  const arestasParaDividir = new Map(); // edgeId -> Array<{ occ, impacto, inicioM, fimM, completo }>
 
-      if (!impacto.aplica) continue;
-      if (impacto.modoEfeito === CLASSIFICACOES.EVITA) {
-        if (!bloqueadas.has(edge.id)) bloqueadas.set(edge.id, []);
-        bloqueadas.get(edge.id).push(occ);
-      } else if (impacto.modoEfeito === CLASSIFICACOES.PENALIZA && impacto.penalidadeMetros > 0) {
-        const atual = penalidades.get(edge.id) || { penalidade: 0, ocorrencias: [] };
-        atual.penalidade += impacto.penalidadeMetros;
-        atual.ocorrencias.push(occ);
-        penalidades.set(edge.id, atual);
+  for (const [edgeId, lista] of impactosPorAresta.entries()) {
+    const base = graph.edges[edgeId];
+    if (!base) continue;
+    const temParcial =
+      base.length > 6 &&
+      lista.some((x) => !x.completo && (x.inicioM > 0.25 || x.fimM < base.length - 0.25));
+    if (temParcial) {
+      arestasParaDividir.set(edgeId, lista);
+    } else {
+      for (const { occ, impacto } of lista) {
+        if (!mapaArestas.has(edgeId)) mapaArestas.set(edgeId, []);
+        mapaArestas.get(edgeId).push({ occ, impacto });
+        if (!impacto.aplica) continue;
+        if (impacto.modoEfeito === CLASSIFICACOES.EVITA) {
+          if (!bloqueadas.has(edgeId)) bloqueadas.set(edgeId, []);
+          bloqueadas.get(edgeId).push(occ);
+        } else if (impacto.modoEfeito === CLASSIFICACOES.PENALIZA && impacto.penalidadeMetros > 0) {
+          const atual = penalidades.get(edgeId) || { penalidade: 0, ocorrencias: [] };
+          atual.penalidade += impacto.penalidadeMetros;
+          atual.ocorrencias.push(occ);
+          penalidades.set(edgeId, atual);
+        }
+      }
+    }
+  }
+
+  let derivedNodes = graph.nodes;
+  let derivedEdges = graph.edges;
+  let derivedAdjacency = graph.adjacency;
+  let substituiuAresta = false;
+
+  if (arestasParaDividir.size > 0) {
+    substituiuAresta = true;
+    derivedNodes = graph.nodes.slice();
+    derivedEdges = graph.edges.slice();
+    derivedAdjacency = graph.adjacency.map((arr) => (Array.isArray(arr) ? arr.slice() : []));
+
+    for (const [edgeId, lista] of arestasParaDividir.entries()) {
+      const base = graph.edges[edgeId];
+      if (!base || !base.coords?.length) continue;
+
+      const pontosCorte = [0, base.length];
+      for (const item of lista) {
+        if (!item.completo) {
+          if (item.inicioM > 0.2 && item.inicioM < base.length - 0.2) pontosCorte.push(item.inicioM);
+          if (item.fimM > 0.2 && item.fimM < base.length - 0.2) pontosCorte.push(item.fimM);
+        }
+      }
+      pontosCorte.sort((a, b) => a - b);
+      const cuts = [pontosCorte[0]];
+      for (let i = 1; i < pontosCorte.length; i++) {
+        if (pontosCorte[i] - cuts[cuts.length - 1] >= 0.25) {
+          cuts.push(pontosCorte[i]);
+        }
+      }
+      if (cuts[cuts.length - 1] !== base.length) {
+        if (base.length - cuts[cuts.length - 1] < 0.25 && cuts.length > 1) {
+          cuts[cuts.length - 1] = base.length;
+        } else {
+          cuts.push(base.length);
+        }
+      }
+
+      if (cuts.length < 3) {
+        // Nenhum corte válido além das extremidades: trata na aresta original
+        for (const { occ, impacto } of lista) {
+          if (!mapaArestas.has(edgeId)) mapaArestas.set(edgeId, []);
+          mapaArestas.get(edgeId).push({ occ, impacto });
+          if (!impacto.aplica) continue;
+          if (impacto.modoEfeito === CLASSIFICACOES.EVITA) {
+            if (!bloqueadas.has(edgeId)) bloqueadas.set(edgeId, []);
+            bloqueadas.get(edgeId).push(occ);
+          } else if (impacto.modoEfeito === CLASSIFICACOES.PENALIZA && impacto.penalidadeMetros > 0) {
+            const atual = penalidades.get(edgeId) || { penalidade: 0, ocorrencias: [] };
+            atual.penalidade += impacto.penalidadeMetros;
+            atual.ocorrencias.push(occ);
+            penalidades.set(edgeId, atual);
+          }
+        }
+        continue;
+      }
+
+      // Remove a aresta original da adjacência de seus nós extremos e marca substituição
+      derivedEdges[edgeId] = { ...base, replacedBySplit: true };
+      derivedAdjacency[base.from] = (derivedAdjacency[base.from] || []).filter((l) => l.edge !== edgeId);
+      derivedAdjacency[base.to] = (derivedAdjacency[base.to] || []).filter((l) => l.edge !== edgeId);
+
+      // Cria nós de corte intermediários
+      const cutNodes = [base.from];
+      for (let i = 1; i < cuts.length - 1; i++) {
+        const [cx, cy] = interpolarPontoNaAresta(base, cuts[i]);
+        const novoNodeId = derivedNodes.length;
+        derivedNodes.push({ id: novoNodeId, x: cx, y: cy });
+        derivedAdjacency[novoNodeId] = [];
+        cutNodes.push(novoNodeId);
+      }
+      cutNodes.push(base.to);
+
+      // Cria sub-arestas e associa impactos apenas aos trechos correspondentes
+      for (let i = 0; i < cuts.length - 1; i++) {
+        const a = cuts[i];
+        const b = cuts[i + 1];
+        const coords = recortarSubtrechoAresta(base, a, b);
+        let segLen = 0;
+        for (let k = 1; k < coords.length; k++) {
+          segLen += dist(coords[k - 1][0], coords[k - 1][1], coords[k][0], coords[k][1]);
+        }
+        const length = Math.max(0.1, segLen || (b - a));
+        const subId = derivedEdges.length;
+        const fromNode = cutNodes[i];
+        const toNode = cutNodes[i + 1];
+        const subEdge = {
+          ...base,
+          id: subId,
+          from: fromNode,
+          to: toNode,
+          length,
+          coords,
+          baseEdgeId: edgeId,
+          replacedBySplit: false,
+        };
+        derivedEdges.push(subEdge);
+        derivedAdjacency[fromNode].push({ edge: subId, to: toNode, length });
+        derivedAdjacency[toNode].push({ edge: subId, to: fromNode, length });
+
+        const meio = (a + b) / 2;
+        for (const item of lista) {
+          const cobre = item.completo || (meio >= item.inicioM - 0.05 && meio <= item.fimM + 0.05);
+          if (!cobre) continue;
+          if (!mapaArestas.has(subId)) mapaArestas.set(subId, []);
+          mapaArestas.get(subId).push({ occ: item.occ, impacto: item.impacto });
+          if (!item.impacto.aplica) continue;
+          if (item.impacto.modoEfeito === CLASSIFICACOES.EVITA) {
+            if (!bloqueadas.has(subId)) bloqueadas.set(subId, []);
+            bloqueadas.get(subId).push(item.occ);
+          } else if (
+            item.impacto.modoEfeito === CLASSIFICACOES.PENALIZA &&
+            item.impacto.penalidadeMetros > 0
+          ) {
+            const atual = penalidades.get(subId) || { penalidade: 0, ocorrencias: [] };
+            atual.penalidade += item.impacto.penalidadeMetros;
+            atual.ocorrencias.push(item.occ);
+            penalidades.set(subId, atual);
+          }
+        }
       }
     }
   }
@@ -127,9 +286,10 @@ export function construirGrafoDerivado(graph, ocorrenciasRaw = [], preferenciasR
     penalidades.delete(edgeId);
   }
 
-  const precisaDerivado = bloqueadas.size > 0 || penalidades.size > 0;
+  const precisaDerivado = substituiuAresta || bloqueadas.size > 0 || penalidades.size > 0;
   if (!precisaDerivado) {
     return {
+      graphBase: graph,
       graphDerivado: graph,
       alterado: false,
       preferencias,
@@ -140,25 +300,40 @@ export function construirGrafoDerivado(graph, ocorrenciasRaw = [], preferenciasR
     };
   }
 
+  let graphBase = graph;
+  if (substituiuAresta) {
+    const basePermitidas = derivedEdges.filter((e) => e && !e.replacedBySplit);
+    graphBase = {
+      ...graph,
+      nodes: derivedNodes,
+      edges: derivedEdges,
+      adjacency: derivedAdjacency.map((arr) => (Array.isArray(arr) ? arr.slice() : [])),
+      edgeIndex: derivedNodes?.length ? buildEdgeIndex(derivedNodes, basePermitidas) : graph.edgeIndex,
+    };
+  }
+
+  if (derivedAdjacency === graph.adjacency) {
+    derivedAdjacency = graph.adjacency.slice();
+  }
+
   const nosAfetados = new Set();
   for (const edgeId of bloqueadas.keys()) {
-    const e = graph.edges[edgeId];
+    const e = derivedEdges[edgeId];
     if (e) {
       nosAfetados.add(e.from);
       nosAfetados.add(e.to);
     }
   }
   for (const edgeId of penalidades.keys()) {
-    const e = graph.edges[edgeId];
+    const e = derivedEdges[edgeId];
     if (e) {
       nosAfetados.add(e.from);
       nosAfetados.add(e.to);
     }
   }
 
-  const derivedAdjacency = graph.adjacency.slice();
   for (const nodeId of nosAfetados) {
-    const lista = graph.adjacency[nodeId] || [];
+    const lista = derivedAdjacency[nodeId] || [];
     derivedAdjacency[nodeId] = lista
       .filter((link) => !bloqueadas.has(link.edge))
       .map((link) => {
@@ -171,19 +346,22 @@ export function construirGrafoDerivado(graph, ocorrenciasRaw = [], preferenciasR
       });
   }
 
-  let derivedEdgeIndex = graph.edgeIndex;
-  if (bloqueadas.size > 0 && graph.nodes?.length) {
-    const permitidas = graph.edges.filter((e) => !bloqueadas.has(e.id));
-    derivedEdgeIndex = buildEdgeIndex(graph.nodes, permitidas);
+  let derivedEdgeIndex = graphBase.edgeIndex;
+  if (bloqueadas.size > 0 && derivedNodes?.length) {
+    const permitidas = derivedEdges.filter((e) => e && !e.replacedBySplit && !bloqueadas.has(e.id));
+    derivedEdgeIndex = buildEdgeIndex(derivedNodes, permitidas);
   }
 
   return {
+    graphBase,
     graphDerivado: {
       ...graph,
+      nodes: derivedNodes,
+      edges: derivedEdges,
       adjacency: derivedAdjacency,
       edgeIndex: derivedEdgeIndex,
     },
-    alterado: true,
+    alterado: bloqueadas.size > 0 || penalidades.size > 0,
     preferencias,
     ativas,
     mapaArestas,
@@ -288,7 +466,7 @@ export function calcularRotaComAlternativas(graph, pontos, options = {}) {
   };
 
   // 1. Rota base (sem penalidades/restrições colaborativas)
-  const rotaBase = calcularRotaComParadas(graph, pontos, baseOpts);
+  const rotaBase = calcularRotaComParadas(contexto.graphBase || graph, pontos, baseOpts);
   if (!rotaBase.ok) {
     return {
       ...rotaBase,
@@ -377,7 +555,7 @@ export function calcularRotaComAlternativas(graph, pontos, options = {}) {
       comparacaoAlternativas: {
         existemAlternativas: false,
         motivoSemAlternativa:
-          'Todas as rotas possíveis cruzam uma ocorrência marcada como "Evita o trecho".',
+          'Todas as rotas possíveis cruzam uma ocorrência marcada como "Evitar passagem".',
         totalOcorrenciasAtivas: contexto.ativas.length,
         totalOcorrenciasConsideradas: contexto.bloqueadas.size + contexto.penalidades.size,
         bloqueadaPorRestricao: true,
@@ -427,7 +605,7 @@ export function calcularRotaComAlternativas(graph, pontos, options = {}) {
       (o.modoEfeito === CLASSIFICACOES.PENALIZA || o.modoEfeito === CLASSIFICACOES.EVITA),
   );
 
-  const diff = diferencaEntreRotas(graph, rotaBase, rotaPers);
+  const diff = diferencaEntreRotas(contexto.graphDerivado || graph, rotaBase, rotaPers);
   const baseViolaObrigatoria = inspBase.evitadas.length > 0;
   const saoEquivalentes =
     diff.mesmoConjunto ||

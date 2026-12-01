@@ -65,6 +65,16 @@ import { CAMADA_PADRAO, CAMADAS_BASE, normalizarCamadaBase } from './src/map/cam
 import { carregarCamadaBaseMobile, salvarCamadaBaseMobile } from './src/services/basemapPreference.js';
 import { criarServicoCampoMobile } from './src/services/campoMobileService.js';
 import { rotuloIndicadorSync, SYNC_STATUS, TIPO_ROTA, reconstruirRespostaRotaDeRegistro } from './src/campo/modeloCampo.js';
+import { criarLoggerSistema } from './src/campo/loggerSistema.js';
+import {
+  criarRegistroRuaNaoOficial,
+  extrairPrimeiroPontoGeometria,
+  selecionarFeicaoRuaNoMapa,
+} from './src/campo/ruasNaoOficiais.js';
+import { ehOcorrenciaPontual } from './src/ocorrencias/regras.js';
+import { exportarRuasNaoOficiaisMobile, exportarPacoteLogsMobile } from './src/services/mobileLogsExport.js';
+import { UnofficialStreetModal } from './src/components/UnofficialStreetModal.js';
+import { UnofficialStreetsAndLogsSection } from './src/components/UnofficialStreetsAndLogsSection.js';
 import { SavedRoutesSection } from './src/components/SavedRoutesSection.js';
 import { RouteObservationsSection } from './src/components/RouteObservationsSection.js';
 import { RouteObservationModal } from './src/components/RouteObservationModal.js';
@@ -157,12 +167,30 @@ export default function App() {
   const [occModal, setOccModal] = useState({
     visible: false,
     mode: 'create',
+    draftKey: null,
+    initialStep: 1,
     segmentoPreview: null,
     coordinate: null,
     ocorrencia: null,
     submitting: false,
     errorText: null,
   });
+
+  // Estado de ruas/passagens não oficiais locais & logs do sistema
+  const [ruasNaoOficiais, setRuasNaoOficiais] = useState([]);
+  const [selectingStreet, setSelectingStreet] = useState(false);
+  const [draftStreetPreview, setDraftStreetPreview] = useState(null);
+  const [streetModal, setStreetModal] = useState({
+    visible: false,
+    mode: 'create',
+    rua: null,
+    preview: null,
+    submitting: false,
+    errorText: null,
+  });
+  const [logsResumo, setLogsResumo] = useState({ total: 0, erros: 0, avisos: 0 });
+  const [exportandoLogs, setExportandoLogs] = useState(false);
+  const [logsFeedback, setLogsFeedback] = useState(null);
 
   // Estado offline-first de campo (SQLite + Sync WebForms)
   const [savedRoutes, setSavedRoutes] = useState([]);
@@ -196,6 +224,7 @@ export default function App() {
 
   const campoServiceRef = useRef(null);
   const refreshCampoUiRef = useRef(null);
+  const loggerRef = useRef(null);
   if (!campoServiceRef.current) {
     campoServiceRef.current = criarServicoCampoMobile({
       obterApiUrl: () => mobileNetworkService.options.remoteApiUrl,
@@ -214,6 +243,14 @@ export default function App() {
           texto: typeof ind.texto === 'string' ? ind.texto : 'Salvo no dispositivo',
         });
       },
+    });
+  }
+  if (!loggerRef.current) {
+    loggerRef.current = criarLoggerSistema({
+      plataforma: 'apk',
+      versaoApp: '1.0.0',
+      carregarPersistido: () => campoServiceRef.current?.carregarLogsSistema(),
+      salvarPersistido: (listaLogs) => campoServiceRef.current?.salvarLogsSistema(listaLogs),
     });
   }
 
@@ -408,13 +445,15 @@ export default function App() {
     const svc = campoServiceRef.current;
     if (!svc) return;
     try {
-      const [rotas, pendentesRec, resumo] = await Promise.all([
+      const [rotas, pendentesRec, resumo, ruas] = await Promise.all([
         svc.listarRotasSalvas({ limit: 40 }),
         svc.listarExecucoesGpsEmAndamento(),
         svc.obterResumoSincronizacao(),
+        svc.listarRuasNaoOficiais?.() ?? Promise.resolve([]),
       ]);
       setSavedRoutes(rotas || []);
       setPendingRecovery(pendentesRec || []);
+      setRuasNaoOficiais(Array.isArray(ruas) ? ruas : []);
       const ind = typeof resumo?.texto === 'string' ? resumo : rotuloIndicadorSync(resumo || {});
       setSyncSummary({
         ...(resumo || {}),
@@ -439,6 +478,25 @@ export default function App() {
     let ultimoFeedback = null;
     const svcOcc = ocorrenciasServiceRef.current;
     const svcCampo = campoServiceRef.current;
+    const logSvc = loggerRef.current;
+    const unsubLog = logSvc?.subscribe?.((resumoLog) => {
+      setLogsResumo({
+        total: resumoLog?.total || 0,
+        erros: resumoLog?.erros || 0,
+        avisos: resumoLog?.avisos || 0,
+      });
+    });
+    let prevGlobalHandler = null;
+    if (globalThis.ErrorUtils?.getGlobalHandler && globalThis.ErrorUtils?.setGlobalHandler) {
+      prevGlobalHandler = globalThis.ErrorUtils.getGlobalHandler();
+      globalThis.ErrorUtils.setGlobalHandler((err, isFatal) => {
+        logSvc?.error('sistema', 'erro_global_apk', err?.message || 'Erro não tratado no app.', err, {
+          fatal: Boolean(isFatal),
+        });
+        void logSvc?.flush?.();
+        if (typeof prevGlobalHandler === 'function') prevGlobalHandler(err, isFatal);
+      });
+    }
     void svcOcc.obterOuCriarUsuarioId().then((uid) => {
       usuarioIdRef.current = uid;
       setUsuarioId(uid);
@@ -446,6 +504,8 @@ export default function App() {
     void svcOcc.carregarPreferencias().then((pref) => setPreferencias(pref));
     void svcOcc.listarAtivas().then((ativas) => setOcorrencias(ativas)).catch(() => {});
     void svcCampo.inicializar().then(async () => {
+      await logSvc?.inicializar?.();
+      logSvc?.info('sistema', 'inicializacao_apk', 'Aplicativo móvel SIGA-Rotas inicializado.');
       await refreshCampoUi();
       const carregado = await carregarPlanejamentoMobile(svcCampo.repositorio?.driver);
       setPacientesTerritorio(carregado.pacientes || []);
@@ -458,7 +518,7 @@ export default function App() {
       }
     });
 
-    const painel = criarPainelRede({ service: mobileNetworkService, aoMudar: (estado) => {
+    const painel = criarPainelRede({ service: mobileNetworkService, logger: logSvc, aoMudar: (estado) => {
       setNetworkPanel(estado);
       setNetworkFeatures(estado.features);
       if (Array.isArray(estado.features) && estado.features.length > 0 && estado.meta?.fingerprint) {
@@ -488,6 +548,11 @@ export default function App() {
       }
     });
     return () => {
+      if (typeof unsubLog === 'function') unsubLog();
+      if (prevGlobalHandler && globalThis.ErrorUtils?.setGlobalHandler) {
+        globalThis.ErrorUtils.setGlobalHandler(prevGlobalHandler);
+      }
+      void logSvc?.flush?.();
       appStateSub?.remove?.();
       painel.descartar();
       networkPanelRef.current = null;
@@ -584,18 +649,21 @@ export default function App() {
       }
     } catch (err) {
       if (!revisoesEndereco.current.atual(token)) return;
+      if (typeof loggerRef !== 'undefined') {
+        loggerRef.current?.error('enderecos', 'resolver_endereco_falha', 'Falha ao consultar Endereço Digital.', err, { pontoId: id });
+      }
       setLista((atual) => {
         if (!revisoesEndereco.current.atual(token) || !atual.pontos.some(p => p.id === id && (p.enderecoDigital || '').trim() === codigo)) return atual;
         const copia = cloneLista(atual);
         atualizarPonto(copia, id, {
           status: STATUS.FALHA,
-          mensagem: `Falha na resolução do endereço: ${err.message}`,
+          mensagem: 'Não foi possível encontrar este endereço. Tente novamente.',
           latitude: null,
           longitude: null,
         });
         return cloneLista(copia);
       });
-      setStatus('Falha na resolução do Endereço Digital.', 'err');
+      setStatus('Falha ao consultar o Endereço Digital. Tente novamente.', 'err');
     }
   };
 
@@ -639,6 +707,10 @@ export default function App() {
       return;
     }
     const ponto = lista.pontos.find((p) => p.id === id);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setPickingOccurrence(false);
+    setPickingRouteObs(false);
     setPickingId(id);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
     setStatus(
@@ -935,6 +1007,9 @@ export default function App() {
     basemapTouchedRef.current = true;
     setBasemapMode(proximo);
     void salvarCamadaBaseMobile(proximo);
+    loggerRef.current?.info('mapa', 'camada_base_alterada', `Mapa base alterado para ${proximo}.`, {
+      camada: proximo,
+    });
     const info = CAMADAS_BASE[proximo];
     setStatus(`Mapa de fundo alterado para ${info.rotulo} (${info.provedor}).`, 'idle');
   };
@@ -1024,35 +1099,67 @@ export default function App() {
   const handleStartPickOccurrence = () => {
     Keyboard.dismiss();
     setPickingId(null);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setPickingRouteObs(false);
+    setPickingOccurrence(false);
+    setOccModal({
+      visible: true,
+      mode: 'create',
+      draftKey: `occ_${Date.now()}`,
+      initialStep: 1,
+      segmentoPreview: null,
+      coordinate: null,
+      ocorrencia: null,
+      submitting: false,
+      errorText: null,
+    });
+    setStatus('Selecione a categoria e os detalhes da ocorrência.', 'idle');
+  };
+
+  const handleStartPickOccurrencePoint = () => {
+    setOccModal((prev) => ({ ...prev, visible: false, errorText: null }));
+    setPickingId(null);
+    setSelectingStreet(false);
+    setPickingRouteObs(false);
     setPickingOccurrence(true);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
-    setStatus('Toque sobre uma rua no mapa para registrar uma ocorrência.', 'busy');
+    setStatus('Toque sobre a via no mapa para marcar o local exato da ocorrência.', 'busy');
   };
 
   const handleMapPickOccurrence = async ({ lon, lat }) => {
-    setPickingOccurrence(false);
-    setStatus('Identificando o segmento viário…', 'busy');
+    setStatus('Identificando a rua…', 'busy');
     try {
       const seg = await ocorrenciasServiceRef.current.associarSegmento({
         latitude: lat,
         longitude: lon,
       });
       if (!seg?.ok) {
-        setStatus(seg?.message || 'Toque mais próximo de uma via mapeada (até 45 m).', 'err');
+        setPickingOccurrence(true);
+        setStatus(seg?.message || 'Toque mais próximo de uma rua no mapa (até 45 m).', 'err');
         return;
       }
-      setOccModal({
+      setPickingOccurrence(false);
+      setOccModal((prev) => ({
+        ...prev,
         visible: true,
         mode: 'create',
+        initialStep: 4,
         segmentoPreview: seg,
         coordinate: { lon, lat },
-        ocorrencia: null,
-        submitting: false,
         errorText: null,
-      });
-      setStatus(`Via identificada: ${seg.principal?.logradouro || 'Trecho viário'}.`, 'idle');
+      }));
+      setStatus(`Rua identificada: ${seg.principal?.logradouro || 'Rua do mapa'}.`, 'idle');
     } catch (err) {
-      setStatus(err?.message || 'Não foi possível identificar a via.', 'err');
+      loggerRef.current?.error('ocorrencias', 'identificar_trecho_falha', 'Falha ao identificar trecho da via.', err);
+      setPickingOccurrence(false);
+      setOccModal((prev) => ({
+        ...prev,
+        visible: true,
+        initialStep: 4,
+        errorText: 'Não foi possível identificar a rua neste ponto.',
+      }));
+      setStatus('Não foi possível identificar a rua neste ponto.', 'err');
     }
   };
 
@@ -1065,6 +1172,8 @@ export default function App() {
     setOccModal({
       visible: true,
       mode: 'detail',
+      draftKey: null,
+      initialStep: 1,
       segmentoPreview: null,
       coordinate: null,
       ocorrencia: occ,
@@ -1078,6 +1187,10 @@ export default function App() {
     try {
       const res = await ocorrenciasServiceRef.current.registrar(payload, { usuarioId });
       if (!res?.ok) {
+        loggerRef.current?.warn('ocorrencias', 'criar_ocorrencia_validacao', res?.message || 'Ocorrência rejeitada.', {
+          categoria: payload.categoria,
+          escopo: payload.escopoGeometria,
+        });
         setOccModal((prev) => ({
           ...prev,
           submitting: false,
@@ -1089,20 +1202,26 @@ export default function App() {
       setOcorrencias(ativas);
       ocorrenciasRef.current = ativas;
       setOccModal((prev) => ({ ...prev, visible: false, submitting: false }));
+      loggerRef.current?.info('ocorrencias', 'ocorrencia_criada', 'Ocorrência registrada.', {
+        id: res.ocorrencia?.id,
+        categoria: payload.categoria,
+        escopoGeometria: payload.escopoGeometria,
+      });
       setStatus(
         res.pendenteSincronizacao
           ? 'Ocorrência salva offline e será sincronizada ao reconectar.'
-          : 'Ocorrência registrada e aplicada à rede.',
+          : 'Ocorrência salva no mapa.',
         'ok',
       );
       if ((routeResult?.ok || routeError) && podeCalcular(lista).ok) {
         void handleCalculate(lastCalcModeRef.current || 'usuario');
       }
     } catch (err) {
+      loggerRef.current?.error('ocorrencias', 'criar_ocorrencia_falha', 'Falha ao registrar ocorrência.', err);
       setOccModal((prev) => ({
         ...prev,
         submitting: false,
-        errorText: err?.message || 'Falha ao registrar ocorrência.',
+        errorText: 'Não foi possível salvar a ocorrência. Tente novamente.',
       }));
     }
   };
@@ -1139,10 +1258,11 @@ export default function App() {
         void handleCalculate(lastCalcModeRef.current || 'usuario');
       }
     } catch (err) {
+      loggerRef.current?.error('ocorrencias', 'interagir_ocorrencia_falha', 'Falha ao interagir com ocorrência.', err);
       setOccModal((prev) => ({
         ...prev,
         submitting: false,
-        errorText: err?.message || 'Falha ao interagir com a ocorrência.',
+        errorText: 'Não foi possível atualizar a ocorrência. Tente novamente.',
       }));
     }
   };
@@ -1225,6 +1345,13 @@ export default function App() {
           pontos: lista.pontos.map((p) => ({ ...p })),
         };
       }
+      if (typeof loggerRef !== 'undefined') {
+        loggerRef.current?.info('rotas', 'rota_calculada', 'Rota calculada com sucesso.', {
+          modo,
+          distanciaM: rotaPersistir?.distance ?? null,
+          ocorrenciasNoTrajeto: (rotaPersistir?.ocorrenciasNoTrajeto || []).length,
+        });
+      }
       if (typeof lastGpsExecutionIdRef !== 'undefined') lastGpsExecutionIdRef.current = null;
       if (typeof setGpsRecordForExport === 'function') setGpsRecordForExport(null);
       // Salvamento offline acontece EXCLUSIVAMENTE ao clicar em "Salvar rotas offline"
@@ -1241,11 +1368,14 @@ export default function App() {
       }
     } catch (err) {
       if (requestId !== calculoRef.current) return;
+      if (typeof loggerRef !== 'undefined') {
+        loggerRef.current?.error('rotas', 'rota_calculo_falha', err?.message || 'Falha ao calcular a rota.', err, { modo });
+      }
       setRouteError({
-        title: 'Falha no cálculo',
-        message: err.message,
+        title: 'Não foi possível calcular a rota',
+        message: 'Não foi possível concluir o cálculo da rota agora. Tente novamente.',
       });
-      setStatus('Falha ao calcular a rota.', 'err');
+      setStatus('Não foi possível calcular a rota agora.', 'err');
     } finally {
       if (requestId === calculoRef.current) setCalculating(false);
     }
@@ -1272,7 +1402,27 @@ export default function App() {
     const listaOcc = ativa?.ocorrenciasNoTrajeto || routeResult?.ocorrenciasNoTrajeto || [];
     const out = [];
     for (const oc of listaOcc) {
-      const match = ocorrencias.find((item) => item.id === oc.id);
+      const match = ocorrencias.find((item) => item.id === oc.id) || oc;
+      if (ehOcorrenciaPontual(match)) {
+        const lat = match?.localizacao?.latitude ?? match?.latitude;
+        const lon = match?.localizacao?.longitude ?? match?.longitude;
+        if (lat != null && lon != null) {
+          out.push({
+            id: oc.id,
+            classificacao: oc.classificacao || match?.classificacao,
+            geometry: { type: 'Point', coordinates: [Number(lon), Number(lat)] },
+          });
+        }
+        continue;
+      }
+      if (match?.geometria?.type === 'LineString' && Array.isArray(match.geometria.coordinates) && match.geometria.coordinates.length >= 2) {
+        out.push({
+          id: oc.id,
+          classificacao: oc.classificacao || match?.classificacao,
+          geometry: match.geometria,
+        });
+        continue;
+      }
       const fid = match?.localizacao?.featureId ?? oc.featureId ?? null;
       if (fid == null) continue;
       const feat = networkFeatures.find((f) => Number(f.properties?.ID) === Number(fid));
@@ -1378,8 +1528,9 @@ export default function App() {
           await refreshCampoUi();
           setStatus('Rota salva excluída do dispositivo.', 'ok');
         } catch (err) {
+          loggerRef.current?.error('rotas', 'excluir_rota_falha', 'Falha ao excluir rota salva.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível excluir a rota salva.', 'err');
+          setStatus('Não foi possível excluir a rota salva.', 'err');
         }
       },
     });
@@ -1412,8 +1563,9 @@ export default function App() {
           await refreshCampoUi();
           setStatus('Observação excluída do dispositivo.', 'ok');
         } catch (err) {
+          loggerRef.current?.error('observacoes', 'excluir_obs_falha', 'Falha ao excluir observação.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível excluir a observação.', 'err');
+          setStatus('Não foi possível excluir a observação.', 'err');
         }
       },
     });
@@ -1428,21 +1580,35 @@ export default function App() {
         'Todas as rotas salvas offline;',
         'Todos os percursos GPS gravados e pontos de trilha locais;',
         'Todas as observações de campo e históricos locais;',
-        'Todas as ocorrências locais (cache e fila pendente de envio);',
+        'Todas as ocorrências locais (cache, fila pendente e armazenamento local);',
+        'Todas as ruas/passagens não oficiais registradas localmente;',
         'Registros temporários e fila pendente de sincronização local.',
       ],
       alertText:
-        'Ação irreversível nos dados locais deste dispositivo. Suas preferências do trajeto, configurações do servidor, identificação do usuário e dados já existentes no servidor remoto serão preservados.',
+        'Ação irreversível nos dados locais deste dispositivo. Suas preferências do trajeto, configurações do servidor, identificação do usuário e planejamento de visitas serão preservados.',
       confirmLabel: navAtiva ? 'Interromper navegação e limpar tudo' : 'Limpar dados locais',
       submitting: false,
       onConfirm: async () => {
         setConfirmModal((prev) => ({ ...prev, submitting: true }));
+        const falhas = [];
         try {
           if (navAtiva) {
             navigationRef.current.encerrar();
           }
-          await campoServiceRef.current.limparDadosLocais({ forcarInterrupcaoNavegacao: true });
-          await ocorrenciasServiceRef.current?.limparDadosLocais?.();
+          try {
+            await campoServiceRef.current.limparDadosLocais({ forcarInterrupcaoNavegacao: true });
+          } catch (err) {
+            falhas.push(`SQLite (${err?.message || 'erro'})`);
+          }
+          try {
+            await ocorrenciasServiceRef.current?.limparDadosLocais?.();
+          } catch (err) {
+            falhas.push(`ocorrências (${err?.message || 'erro'})`);
+          }
+          const srvRes = await ocorrenciasServiceRef.current?.limparServidorLocalSeConectado?.();
+          if (srvRes && srvRes.ok === false) {
+            falhas.push(`servidor (${srvRes.message || 'erro'})`);
+          }
           plannedRouteOriginalRef.current = null;
           lastGpsExecutionIdRef.current = null;
           setGpsRecordForExport(null);
@@ -1460,23 +1626,44 @@ export default function App() {
           setPendingRecovery([]);
           setOcorrencias([]);
           ocorrenciasRef.current = [];
+          setRuasNaoOficiais([]);
+          setSelectingStreet(false);
+          setDraftStreetPreview(null);
           setPickingOccurrence(false);
           setOccModal({
             visible: false,
             mode: 'detail',
+            draftKey: null,
+            initialStep: 1,
             segmentoPreview: null,
             coordinate: null,
             ocorrencia: null,
             submitting: false,
             errorText: null,
           });
+          setStreetModal({
+            visible: false,
+            mode: 'create',
+            rua: null,
+            preview: null,
+            submitting: false,
+            errorText: null,
+          });
           setRouteObsModal((prev) => ({ ...prev, visible: false, observacao: null }));
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
           await refreshCampoUi();
-          setStatus('Dados locais limpos (preferências e configurações preservadas).', 'ok');
+          if (falhas.length) {
+            const msgFalha = `Limpeza concluída parcialmente com falhas em: ${falhas.join('; ')}`;
+            loggerRef.current?.error('limpeza', 'limpar_dados_parcial', msgFalha, null, { falhas });
+            setStatus(msgFalha, 'err');
+          } else {
+            loggerRef.current?.info('limpeza', 'limpar_dados_locais', 'Dados locais permanentes removidos (preferências preservadas).');
+            setStatus('Dados locais limpos permanentemente (preferências e configurações preservadas).', 'ok');
+          }
         } catch (err) {
+          loggerRef.current?.error('limpeza', 'limpar_dados_falha', 'Não foi possível limpar os dados locais.', err);
           setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
-          setStatus(err?.message || 'Não foi possível limpar os dados locais.', 'err');
+          setStatus('Não foi possível limpar os dados locais.', 'err');
         }
       },
     });
@@ -1582,7 +1769,8 @@ export default function App() {
       await refreshCampoUi();
       setStatus(`Rota salva aberta offline (${registro.titulo || 'Rota'}).`, 'ok');
     } catch (err) {
-      setStatus(err?.message || 'Falha ao abrir rota salva.', 'err');
+      loggerRef.current?.error('rotas', 'abrir_rota_salva_falha', 'Falha ao abrir rota salva.', err);
+      setStatus('Não foi possível abrir a rota salva.', 'err');
     }
   };
 
@@ -1597,7 +1785,8 @@ export default function App() {
       await refreshCampoUi();
       setStatus(acao === 'descartar' ? 'Execução GPS pendente descartada.' : 'Execução GPS recuperada e salva.', 'ok');
     } catch (err) {
-      setStatus(err?.message || 'Falha ao recuperar sessão GPS.', 'err');
+      loggerRef.current?.error('gps', 'recuperar_sessao_falha', 'Falha ao recuperar sessão GPS.', err);
+      setStatus('Não foi possível recuperar a gravação GPS.', 'err');
     }
   };
 
@@ -1609,6 +1798,8 @@ export default function App() {
     }
     setPickingId(null);
     setPickingOccurrence(false);
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
     setPickingRouteObs(true);
     setSheetState(ESTADOS_SHEET.COLLAPSED);
     setStatus('Toque no mapa para marcar o local da observação da rota.', 'busy');
@@ -1746,6 +1937,7 @@ export default function App() {
       const posRaw = res?.position || res?.posicao;
       if (!res?.ok || !posRaw) {
         const msg = res?.message || res?.mensagem || 'Não foi possível obter sua localização atual.';
+        loggerRef.current?.warn('gps', 'localizacao_erro', msg);
         setLocationFeedback({ status: 'error', message: msg });
         setStatus(msg, 'err');
         return;
@@ -1754,10 +1946,210 @@ export default function App() {
       setCurrentLocation(pos);
       setNavigationCenter({ latitude: pos.latitude, longitude: pos.longitude, ts: Date.now() });
       garantirMapaVisivel();
+      loggerRef.current?.info('gps', 'localizacao_obtida', 'Localização atual obtida via GPS.', {
+        precisaoM: pos.precisao != null ? Math.round(pos.precisao) : null,
+      });
       const precTxt = pos.precisao != null ? ` (±${Math.round(pos.precisao)} m)` : '';
       setStatus(`Mapa centralizado na sua localização atual${precTxt}.`, 'ok');
     } finally {
       setLocatingCurrent(false);
+    }
+  };
+
+  // ─────────────── Ruas não oficiais & Logs diagnósticos ───────────────
+
+  const handleStartSelectStreet = () => {
+    Keyboard.dismiss();
+    setPickingId(null);
+    setPickingOccurrence(false);
+    setPickingRouteObs(false);
+    setDraftStreetPreview(null);
+    setSelectingStreet(true);
+    setSheetState(ESTADOS_SHEET.COLLAPSED);
+    loggerRef.current?.info('ruas_nao_oficiais', 'iniciar_selecao', 'Modo de seleção em 1 clique de rua não oficial iniciado.');
+    setStatus('Toque sobre uma rua no mapa para adicionar como não oficial.', 'busy');
+  };
+
+  const handleSelectStreetAtCoordinate = ({ lon, lat }) => {
+    const res = selecionarFeicaoRuaNoMapa(networkFeatures, {
+      lon,
+      lat,
+      toleranciaMetros: 35,
+    });
+    if (!res.ok) {
+      loggerRef.current?.warn('ruas_nao_oficiais', 'selecao_sem_via', res.message || 'Nenhuma via encontrada sob o toque.');
+      setStatus(res.message || 'Nenhuma rua encontrada perto desse ponto. Toque diretamente sobre um traço de via.', 'err');
+      return;
+    }
+    setSelectingStreet(false);
+    setDraftStreetPreview(res);
+    setStreetModal({
+      visible: true,
+      mode: 'create',
+      rua: null,
+      preview: res,
+      submitting: false,
+      errorText: null,
+    });
+    loggerRef.current?.info('ruas_nao_oficiais', 'feicao_selecionada', 'Via selecionada em 1 clique.', {
+      featureId: res.featureId,
+      codLog: res.codLog,
+      totalVertices: res.totalVertices,
+    });
+    setStatus(`Rua selecionada (${res.totalVertices} ponto(s)). Informe o nome e salve localmente.`, 'ok');
+  };
+
+  const handleReselectStreet = () => {
+    setStreetModal({
+      visible: false,
+      mode: 'create',
+      rua: null,
+      preview: null,
+      submitting: false,
+      errorText: null,
+    });
+    setDraftStreetPreview(null);
+    setSelectingStreet(true);
+    setSheetState(ESTADOS_SHEET.COLLAPSED);
+    setStatus('Toque sobre outra rua no mapa.', 'busy');
+  };
+
+  const handleCancelSelectStreet = () => {
+    setSelectingStreet(false);
+    setDraftStreetPreview(null);
+    setStatus('Seleção de rua não oficial cancelada.', 'idle');
+  };
+
+  const handleSubmitCreateStreet = async ({ nome, observacao, geometria }) => {
+    const previewAtual = streetModal.preview || draftStreetPreview;
+    const resCriacao = criarRegistroRuaNaoOficial({
+      nome,
+      observacao,
+      geometria: geometria || previewAtual?.geometry || previewAtual?.geometria,
+      featureIdOrigem: previewAtual?.featureId ?? null,
+      codLogOrigem: previewAtual?.codLog ?? null,
+      logradouroOrigem: previewAtual?.logradouro ?? '',
+      origem: 'apk',
+    });
+    if (!resCriacao.ok) {
+      loggerRef.current?.warn('ruas_nao_oficiais', 'validacao_rua_falhou', resCriacao.message);
+      setStreetModal((prev) => ({ ...prev, errorText: resCriacao.message }));
+      return;
+    }
+    setStreetModal((prev) => ({ ...prev, submitting: true, errorText: null }));
+    try {
+      await campoServiceRef.current?.salvarRuaNaoOficial?.(resCriacao.registro);
+      setDraftStreetPreview(null);
+      setStreetModal({
+        visible: false,
+        mode: 'create',
+        rua: null,
+        preview: null,
+        submitting: false,
+        errorText: null,
+      });
+      await refreshCampoUi();
+      loggerRef.current?.info('ruas_nao_oficiais', 'rua_salva', 'Rua não oficial registrada localmente.', {
+        id: resCriacao.registro.id,
+        extensaoMetros: resCriacao.registro.extensaoMetros,
+      });
+      setStatus(`Rua "${resCriacao.registro.nome}" salva localmente.`, 'ok');
+    } catch (err) {
+      loggerRef.current?.error('ruas_nao_oficiais', 'salvar_rua_falha', 'Falha ao salvar rua não oficial.', err);
+      setStreetModal((prev) => ({
+        ...prev,
+        submitting: false,
+        errorText: err?.message || 'Não foi possível salvar a rua no dispositivo.',
+      }));
+    }
+  };
+
+  const handleUnofficialStreetClick = (ruaOuId) => {
+    const rua = typeof ruaOuId === 'string'
+      ? ruasNaoOficiais.find((r) => r.id === ruaOuId)
+      : ruaOuId;
+    if (!rua) return;
+    setStreetModal({
+      visible: true,
+      mode: 'detail',
+      rua,
+      preview: null,
+      submitting: false,
+      errorText: null,
+    });
+  };
+
+  const handleDeleteStreet = (rua) => {
+    if (!rua?.id) return;
+    setConfirmModal({
+      visible: true,
+      title: 'Excluir rua não oficial',
+      message: `Deseja excluir localmente "${rua.nome}"?`,
+      items: ['O traçado salvo será removido do mapa e da exportação.'],
+      alertText: 'Esta exclusão local não pode ser desfeita neste dispositivo.',
+      confirmLabel: 'Excluir rua',
+      submitting: false,
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, submitting: true }));
+        try {
+          await campoServiceRef.current?.excluirRuaNaoOficial?.(rua.id);
+          setStreetModal({ visible: false, mode: 'detail', rua: null, submitting: false, errorText: null });
+          setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
+          await refreshCampoUi();
+          loggerRef.current?.info('ruas_nao_oficiais', 'rua_excluida', 'Rua não oficial removida.', { id: rua.id });
+          setStatus(`Rua "${rua.nome}" excluída localmente.`, 'ok');
+        } catch (err) {
+          loggerRef.current?.error('ruas_nao_oficiais', 'excluir_rua_falha', 'Falha ao excluir rua.', err);
+          setConfirmModal((prev) => ({ ...prev, visible: false, submitting: false, onConfirm: null }));
+          setStatus('Não foi possível excluir a rua.', 'err');
+        }
+      },
+    });
+  };
+
+  const handleExportRuasGeoJson = async (listaExport = ruasNaoOficiais) => {
+    const res = await exportarRuasNaoOficiaisMobile({ ruas: listaExport });
+    if (res?.ok) {
+      loggerRef.current?.info('ruas_nao_oficiais', 'exportar_geojson', 'GeoJSON de ruas exportado.', {
+        quantidade: res.quantidade,
+      });
+      setStatus(res.mensagem, 'ok');
+    } else if (!res?.cancelado) {
+      loggerRef.current?.error('ruas_nao_oficiais', 'exportar_geojson_falha', res?.mensagem || 'Falha ao exportar GeoJSON.');
+      setStatus(res?.mensagem || 'Não foi possível exportar ruas_nao_oficiais.geojson.', 'err');
+    }
+  };
+
+  const handleExportLogsZip = async () => {
+    if (exportandoLogs) return;
+    setExportandoLogs(true);
+    setLogsFeedback(null);
+    try {
+      await loggerRef.current?.flush?.();
+      const logs = loggerRef.current?.listar?.() || [];
+      const res = await exportarPacoteLogsMobile({
+        logs,
+        plataforma: 'apk',
+        versaoApp: '1.0.0',
+        ruasNaoOficiais,
+        ocorrencias,
+      });
+      if (res?.ok) {
+        loggerRef.current?.info('logs', 'exportar_pacote_zip', `Pacote ${res.arquivo} exportado.`, {
+          totalLogs: logs.length,
+        });
+        setLogsFeedback({ kind: 'ok', text: res.mensagem });
+        setStatus(res.mensagem, 'ok');
+      } else if (!res?.cancelado) {
+        setLogsFeedback({ kind: 'err', text: res?.mensagem || 'Não foi possível exportar pacote de logs.' });
+        setStatus(res?.mensagem || 'Falha ao exportar pacote de logs.', 'err');
+      }
+    } catch (err) {
+      loggerRef.current?.error('logs', 'exportar_pacote_falha', 'Erro ao exportar pacote de logs.', err);
+      setLogsFeedback({ kind: 'err', text: 'Não foi possível gerar o arquivo de suporte.' });
+      setStatus('Não foi possível gerar o arquivo de suporte.', 'err');
+    } finally {
+      setExportandoLogs(false);
     }
   };
 
@@ -1851,9 +2243,13 @@ export default function App() {
       apenasNaoVisitados,
     });
     if (res?.ok) {
+      loggerRef.current?.info('excel', apenasNaoVisitados ? 'exportar_nao_visitados' : 'exportar_completo', res.mensagem, {
+        registros: planoVisitas?.pacientes?.length || 0,
+      });
       setVisitFeedback({ status: 'ok', message: res.mensagem });
       setStatus(res.mensagem, 'ok');
     } else if (!res?.cancelado) {
+      loggerRef.current?.error('excel', 'exportar_planilha_falha', res?.mensagem || 'Falha ao exportar planilha.');
       setVisitFeedback({ status: 'error', message: res?.mensagem || 'Não foi possível exportar a planilha.' });
     }
   };
@@ -1888,11 +2284,16 @@ export default function App() {
       periodo: { tipo: periodoPlanejamento },
     });
     if (!conf?.ok) {
+      loggerRef.current?.warn('excel', 'importar_planilha_validacao', conf?.message || 'Falha na importação de planilha.');
       setVisitFeedback({ status: 'error', message: conf?.message || 'Falha ao confirmar importação.' });
       return;
     }
     setImportPreviewModal({ visible: false, arquivo: '', preview: null });
     const planejadasPendentes = obterVisitasPlanejadasOrdenadas(conf.plano, { incluirVisitadas: false });
+    loggerRef.current?.info('excel', 'importar_planilha', 'Planilha Excel importada.', {
+      totalPacientes: conf.totalPacientes,
+      planejadas: planejadasPendentes.length,
+    });
     const msg = `${conf.totalPacientes} paciente(s) carregado(s) (${planejadasPendentes.length} na ordem de planejamento).`;
     await aplicarMudancaPlano(conf.plano, msg);
   };
@@ -1930,6 +2331,10 @@ export default function App() {
     if (!planoVisitas) return;
     const statusNorm = normalizarStatusVisita(novoStatus);
     const novoPlano = atualizarStatusVisita(planoVisitas, visitaId, statusNorm);
+    loggerRef.current?.info('visitas', 'atualizar_status_visita', 'Status de visita atualizado.', {
+      visitaId,
+      status: statusNorm,
+    });
     const msg =
       statusNorm === STATUS_VISITA.REALIZADA
         ? 'Visita marcada como realizada (visitado=SIM e última visita atualizada).'
@@ -2096,6 +2501,7 @@ export default function App() {
             onStartPickOccurrence={handleStartPickOccurrence}
             onCancelPickOccurrence={() => {
               setPickingOccurrence(false);
+              setOccModal((prev) => (prev.mode === 'create' ? { ...prev, visible: true, initialStep: 4 } : prev));
               setStatus('Pronto', 'idle');
             }}
             onMapPickOccurrence={handleMapPickOccurrence}
@@ -2114,6 +2520,13 @@ export default function App() {
             }}
             onMapPickRouteObs={handleMapPickRouteObs}
             onRouteObservationClick={handleOpenRouteObservationDetail}
+            unofficialStreets={ruasNaoOficiais}
+            draftStreetGeometry={draftStreetPreview?.geometry || draftStreetPreview?.geometria || null}
+            selectingStreet={selectingStreet}
+            onStartSelectStreet={handleStartSelectStreet}
+            onSelectStreetAtCoordinate={handleSelectStreetAtCoordinate}
+            onCancelSelectStreet={handleCancelSelectStreet}
+            onUnofficialStreetClick={handleUnofficialStreetClick}
           />
 
           <BottomSheetPanel
@@ -2343,12 +2756,33 @@ export default function App() {
               onRefreshWfs={() => networkPanelRef.current?.executar('baixar')}
               onSaveApiUrl={handleSaveApiUrl}
             />
+
+            <UnofficialStreetsAndLogsSection
+              ruasNaoOficiais={ruasNaoOficiais}
+              logsResumo={logsResumo}
+              exportandoLogs={exportandoLogs}
+              logsFeedback={logsFeedback}
+              onStartSelectStreet={handleStartSelectStreet}
+              onFocusRua={(rua) => {
+                const c = extrairPrimeiroPontoGeometria(rua?.geometria);
+                if (c) {
+                  garantirMapaVisivel();
+                  mapRef.current?.centerPoint(c[0], c[1]);
+                }
+                handleUnofficialStreetClick(rua);
+              }}
+              onExportRuasGeoJson={handleExportRuasGeoJson}
+              onDeleteRua={handleDeleteStreet}
+              onExportLogsZip={handleExportLogsZip}
+            />
           </BottomSheetPanel>
         </View>
 
         <OccurrenceModal
           visible={occModal.visible}
           mode={occModal.mode}
+          draftKey={occModal.draftKey}
+          initialStep={occModal.initialStep}
           segmentoPreview={occModal.segmentoPreview}
           coordinate={occModal.coordinate}
           ocorrencia={occModal.ocorrencia}
@@ -2356,6 +2790,7 @@ export default function App() {
           submitting={occModal.submitting}
           errorText={occModal.errorText}
           onClose={() => setOccModal((prev) => ({ ...prev, visible: false }))}
+          onStartPickPoint={handleStartPickOccurrencePoint}
           onSubmitCreate={handleSubmitCreateOccurrence}
           onInteract={handleInteractOccurrence}
           onFocusCoordinate={(coord) => {
@@ -2363,6 +2798,24 @@ export default function App() {
             garantirMapaVisivel();
             mapRef.current?.centerPoint(coord.longitude, coord.latitude);
           }}
+        />
+
+        <UnofficialStreetModal
+          visible={streetModal.visible}
+          mode={streetModal.mode}
+          preview={streetModal.preview}
+          geometry={streetModal.preview?.geometry || streetModal.preview?.geometria || draftStreetPreview?.geometry || null}
+          rua={streetModal.rua}
+          submitting={streetModal.submitting}
+          errorText={streetModal.errorText}
+          onClose={() => {
+            setStreetModal((prev) => ({ ...prev, visible: false, preview: null }));
+            if (streetModal.mode === 'create') setDraftStreetPreview(null);
+          }}
+          onReselect={handleReselectStreet}
+          onSubmitCreate={handleSubmitCreateStreet}
+          onExportGeoJson={handleExportRuasGeoJson}
+          onDeleteRua={handleDeleteStreet}
         />
 
         <RouteObservationModal

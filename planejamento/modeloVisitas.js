@@ -419,6 +419,69 @@ export function normalizarPrioridadeCronograma(valor) {
   return PRIORIDADE_CRONOGRAMA.MEDIA;
 }
 
+export const TERMOS_CONDICAO_ATENCAO = Object.freeze([
+  'urgente',
+  'urgencia',
+  'acamad',
+  'gestante',
+  'puerper',
+  'recem',
+  'curativo',
+  'alta hospitalar',
+  'critico',
+  'alerta',
+  'priorit',
+  'ferida',
+  'oxigenio',
+  'insulina',
+  'risco',
+]);
+
+export function contemTermoAtencaoCondicao(condicao) {
+  const texto = normalizarTextoChave(condicao);
+  if (!texto) return false;
+  return TERMOS_CONDICAO_ATENCAO.some((termo) => texto.includes(termo));
+}
+
+/**
+ * Calcula automaticamente a prioridade operacional da visita a partir de:
+ * - condição informada na planilha (sem diagnóstico automático);
+ * - tempo decorrido desde a última visita efetiva;
+ * - situação atual (ex.: tentativa anterior não realizada).
+ */
+export function calcularPrioridadeAutomaticaVisita(
+  entrada = {},
+  { agora = Date.now() } = {},
+) {
+  const condicao = String(entrada?.condicao || '').trim();
+  const temCondicaoAtencao = contemTermoAtencaoCondicao(condicao);
+  const ultimaIso = formatarDataIsoDia(
+    entrada?.ultimaVisitaEm ?? entrada?.ultimaVisita ?? entrada?.ultima_visita,
+  );
+  const hojeIso = formatarDataIsoDia(new Date(agora));
+  let diasSemVisita = null;
+  if (ultimaIso && hojeIso) {
+    const delta = diasEntreDatas(ultimaIso, hojeIso);
+    if (delta != null) diasSemVisita = Math.max(0, delta);
+  }
+  const status = String(entrada?.status || '').trim().toLowerCase();
+
+  if (temCondicaoAtencao) return PRIORIDADE_CRONOGRAMA.ALTA;
+  if (diasSemVisita != null && diasSemVisita >= 120) return PRIORIDADE_CRONOGRAMA.ALTA;
+  if (status === STATUS_VISITA.NAO_REALIZADA && (diasSemVisita == null || diasSemVisita >= 60)) {
+    return PRIORIDADE_CRONOGRAMA.ALTA;
+  }
+  if (
+    condicao.length > 0 ||
+    status === STATUS_VISITA.NAO_REALIZADA ||
+    diasSemVisita == null ||
+    diasSemVisita >= 30
+  ) {
+    return PRIORIDADE_CRONOGRAMA.MEDIA;
+  }
+  return PRIORIDADE_CRONOGRAMA.BAIXA;
+}
+
 export function normalizarStatusVisita(valor, { planejada = true } = {}) {
   const txt = normalizarTextoChave(valor);
   if (txt === 'realizada' || txt === 'concluida' || txt === 'visitada' || txt === 'ok') {

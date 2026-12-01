@@ -19,6 +19,7 @@ import {
 import {
   aplicarInteracao,
   associarSegmentoDaRede,
+  associarTrechoDelimitado,
   atualizarExpiracoes,
   criarOcorrencia,
 } from '../ocorrencias/regras.js';
@@ -131,6 +132,7 @@ export class OcorrenciasMobileService {
     this.ocorrencias = [];
     this.pendentes = [];
     this.carregado = true;
+    const falhas = [];
     for (const chave of [STORAGE_KEY_OCORRENCIAS_CACHE, STORAGE_KEY_OCORRENCIAS_PENDENTES]) {
       try {
         if (typeof this.storage?.removeItem === 'function') {
@@ -138,11 +140,38 @@ export class OcorrenciasMobileService {
         } else if (typeof this.storage?.setItem === 'function') {
           await this.storage.setItem(chave, '[]');
         }
-      } catch {
-        /* ignora falha ao remover armazenamento local */
+      } catch (err) {
+        falhas.push(`${chave}: ${err?.message || 'erro ao remover'}`);
       }
     }
+    if (falhas.length) {
+      throw new Error(`Falha ao limpar ocorrências locais (${falhas.join('; ')}).`);
+    }
     return { ok: true };
+  }
+
+  async limparServidorLocalSeConectado() {
+    await this._garantirConfigRede();
+    if (!this._podeConsultarServidor()) return { ok: true, remoto: false };
+    try {
+      const resp = await this.networkService._fetchApiJson('/api/ocorrencias/limpar', {
+        method: 'POST',
+      });
+      if (!resp?.ok) {
+        return {
+          ok: false,
+          remoto: true,
+          message: resp?.body?.message || `HTTP ${resp?.status || 500} ao limpar ocorrências do servidor.`,
+        };
+      }
+      return { ok: true, remoto: true };
+    } catch (err) {
+      return {
+        ok: false,
+        remoto: true,
+        message: err?.message || 'Falha de comunicação ao limpar ocorrências do servidor.',
+      };
+    }
   }
 
   _filtrarAtivas(lista) {
@@ -229,13 +258,13 @@ export class OcorrenciasMobileService {
     return this._filtrarAtivas(this.ocorrencias);
   }
 
-  async associarSegmento({ latitude, longitude, featureIdPreferido = null }) {
+  async associarSegmento({ latitude, longitude, pontoFim = null, featureIdPreferido = null }) {
     await this._garantirConfigRede();
     if (this._podeConsultarServidor()) {
       try {
         const resp = await this.networkService._fetchApiJson('/api/ocorrencias/segmento', {
           method: 'POST',
-          body: { latitude, longitude, featureIdPreferido },
+          body: { latitude, longitude, pontoFim, featureIdPreferido },
         });
         if (resp?.body) return resp.body;
       } catch {
@@ -243,6 +272,14 @@ export class OcorrenciasMobileService {
       }
     }
     const state = await this.networkService.ensureReady();
+    if (pontoFim && pontoFim.latitude != null && pontoFim.longitude != null) {
+      return associarTrechoDelimitado(state.graph, {
+        latitude,
+        longitude,
+        pontoFim,
+        featureIdPreferido,
+      });
+    }
     return associarSegmentoDaRede(state.graph, {
       latitude,
       longitude,

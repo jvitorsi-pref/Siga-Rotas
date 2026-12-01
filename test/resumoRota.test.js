@@ -14,5 +14,5 @@ test('Web: hook real não declara ordem alterada só pelo fechamento do circuito
  const rendered=nota(data);assert.equal(rendered.hidden,false);assert.doesNotMatch(rendered.textContent,/ordem mudou/);assert.equal(rendered.textContent,resumo.resumoRota(data));
 });
 test('Web: hook real exibe resultado heurístico incompleto sem inventar comparação',()=>{
- const data={modo:'otimizada',otimizacao:{metodo:'heuristico'}};assert.equal(nota(data).textContent,resumo.resumoRota(data));assert.match(nota(data).textContent,/sem garantia de ótimo global/);
+ const data={modo:'otimizada',otimizacao:{metodo:'heuristico'}};assert.equal(nota(data).textContent,resumo.resumoRota(data));assert.match(nota(data).textContent,/pode não ser a mais curta/);
 });

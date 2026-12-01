@@ -14,6 +14,7 @@ import {
 } from '../core/enderecoDigital.js';
 import {
   STATUS_VISITA,
+  calcularPrioridadeAutomaticaVisita,
   chaveDeduplicacaoPaciente,
   criarPeriodoPlanejamento,
   criarPlanoVisitasVazio,
@@ -352,7 +353,7 @@ export function prepararImportacaoPlanilha({
   }
   if (!mapa.enderecoDigital && !(mapa.latitude && mapa.longitude) && !mapa.coordenadas) {
     errosEstruturais.push(
-      'Coluna de localização ausente: inclua "endereco_digital" (Plus Code) ou "latitude" + "longitude".',
+      'Coluna de localização ausente: inclua "endereco_digital" (Plus Code) válido.',
     );
   }
   if (errosEstruturais.length) {
@@ -531,11 +532,18 @@ export function prepararImportacaoPlanilha({
       inconsistencias.push({ rowNumber: row.rowNumber, tipo: 'visitado_com_ordem', mensagem: msgVisOrd });
     }
 
-    const prioridadeCronograma = normalizarPrioridadeCronograma(
-      mapa.prioridadeCronograma ? v[mapa.prioridadeCronograma] : '',
-    );
     const condicao = mapa.condicao ? String(v[mapa.condicao] ?? '').trim() : '';
     const observacoes = mapa.observacoes ? String(v[mapa.observacoes] ?? '').trim() : '';
+    const prioridadeBruta = mapa.prioridadeCronograma
+      ? String(v[mapa.prioridadeCronograma] ?? '').trim()
+      : '';
+    const prioridadeOrigem = prioridadeBruta ? 'planilha' : 'automatica';
+    const prioridadeCronograma = prioridadeBruta
+      ? normalizarPrioridadeCronograma(prioridadeBruta)
+      : calcularPrioridadeAutomaticaVisita(
+          { condicao, ultimaVisitaEm, status },
+          { agora },
+        );
 
     const extras = {};
     for (const colExtra of colunasExtras) {
@@ -601,6 +609,7 @@ export function prepararImportacaoPlanilha({
       dataPrevista: dataPrevista || null,
       ultimaVisitaEm: ultimaVisitaEm || null,
       prioridadeCronograma,
+      prioridadeOrigem,
       condicao,
       ordemPlanejamento,
       planejada: Boolean(ordemPlanejamento != null),
@@ -765,6 +774,20 @@ export function confirmarImportacaoPlanilha(
       : item.ultimaVisitaEm || visAnt?.ultimaVisitaEm || pacAnt?.ultimaVisitaEm || null;
 
     const condicaoFinal = item.condicao !== '' ? item.condicao : (visAnt?.condicao || pacAnt?.condicao || '');
+    const prioridadeOrigemFinal =
+      item.prioridadeOrigem ||
+      (item.prioridadeCronograma ? 'automatica' : visAnt?.prioridadeOrigem || 'automatica');
+    const prioridadeFinal =
+      prioridadeOrigemFinal === 'planilha'
+        ? item.prioridadeCronograma
+        : calcularPrioridadeAutomaticaVisita(
+            {
+              condicao: condicaoFinal,
+              ultimaVisitaEm: ultimaVisitaFinal,
+              status: statusFinal,
+            },
+            { agora },
+          );
     const extrasFinal = {
       ...(pacAnt?.extras || {}),
       ...(visAnt?.extras || {}),
@@ -782,7 +805,8 @@ export function confirmarImportacaoPlanilha(
       longitude: item.longitude,
       enderecoTexto: item.enderecoTexto || pacAnt?.enderecoTexto || '',
       microarea: item.microarea || pacAnt?.microarea || '',
-      prioridadeCronograma: item.prioridadeCronograma,
+      prioridadeCronograma: prioridadeFinal,
+      prioridadeOrigem: prioridadeOrigemFinal,
       condicao: condicaoFinal,
       ordemPlanejamento: ordemFinal,
       visitado: visitadoFinal,
@@ -810,7 +834,8 @@ export function confirmarImportacaoPlanilha(
       ...(visAnt?.ultimaVisitaEmAnterior !== undefined
         ? { ultimaVisitaEmAnterior: visAnt.ultimaVisitaEmAnterior }
         : {}),
-      prioridadeCronograma: item.prioridadeCronograma,
+      prioridadeCronograma: prioridadeFinal,
+      prioridadeOrigem: prioridadeOrigemFinal,
       condicao: condicaoFinal,
       ordemPlanejamento: ordemFinal,
       planejada: Boolean(ordemFinal != null),

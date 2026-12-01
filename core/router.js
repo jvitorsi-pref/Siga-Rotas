@@ -415,7 +415,7 @@ export function routeOnGraph(graph, origin, destination, options = {}) {
     return {
       ok: false,
       reason: 'REDE_VAZIA',
-      message: 'A rede viária ainda não foi carregada.',
+      message: 'As ruas do mapa ainda não foram carregadas. Aguarde ou atualize o mapa.',
     };
   }
 
@@ -439,8 +439,8 @@ export function routeOnGraph(graph, origin, destination, options = {}) {
       ok: false,
       reason: 'FORA_DA_REDE',
       message:
-        `A ${side} está fora da área coberta pela rede viária ` +
-        `(${Number.isFinite(gap) ? `${Math.round(gap)} m de distância da rede` : 'sem vértice próximo'}).`,
+        `A ${side} está fora da área coberta pelas ruas do mapa ` +
+        `(${Number.isFinite(gap) ? `${Math.round(gap)} m de distância da rua mais próxima` : 'fora da área mapeada'}).`,
       distanceToNetwork: Number.isFinite(gap) ? gap : null,
       side,
     };
@@ -452,7 +452,7 @@ export function routeOnGraph(graph, origin, destination, options = {}) {
     return {
       ok: false,
       reason: 'FORA_DA_REDE',
-      message: `A ${far} está a ${d.toFixed(0)} m da rede viária (limite de ${maxSnap} m).`,
+      message: `A ${far} está a ${d.toFixed(0)} m da rua mais próxima (limite de ${maxSnap} m).`,
       distanceToNetwork: d,
       side: far,
     };
@@ -506,8 +506,8 @@ export function routeOnGraph(graph, origin, destination, options = {}) {
       ok: false,
       reason: 'SEM_CAMINHO',
       message:
-        'Não existe caminho viário entre a origem e o destino na rede carregada. ' +
-        'Podem estar em componentes desconectados ou fora da área mapeada.',
+        'Não existe caminho pelas ruas mapeadas entre a origem e o destino. ' +
+        'Verifique se os pontos estão em ruas ligadas entre si ou ajuste as ocorrências.',
       components: graph.diagnostics?.components,
     };
   }

@@ -176,6 +176,32 @@ CREATE TABLE IF NOT EXISTS visitas_planejadas (
   payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_visitas_status ON visitas_planejadas(status, data_prevista);
+
+CREATE TABLE IF NOT EXISTS ruas_nao_oficiais (
+  id TEXT PRIMARY KEY NOT NULL,
+  nome TEXT NOT NULL,
+  observacao TEXT,
+  geometria_json TEXT NOT NULL,
+  extensao_metros REAL NOT NULL DEFAULT 0,
+  data_registro TEXT NOT NULL,
+  origem TEXT NOT NULL DEFAULT 'apk',
+  atualizado_em TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ruas_nao_oficiais_data ON ruas_nao_oficiais(data_registro DESC);
+
+CREATE TABLE IF NOT EXISTS logs_sistema (
+  id TEXT PRIMARY KEY NOT NULL,
+  timestamp TEXT NOT NULL,
+  nivel TEXT NOT NULL,
+  categoria TEXT NOT NULL,
+  acao TEXT NOT NULL,
+  mensagem TEXT NOT NULL,
+  detalhes_json TEXT,
+  plataforma TEXT NOT NULL,
+  versao_app TEXT NOT NULL,
+  criado_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_logs_sistema_criado ON logs_sistema(criado_ms ASC);
 `;
 
 function safeParse(raw, fallback) {
@@ -834,6 +860,7 @@ export function criarDriverSqliteCore({ sqlite, nomeBanco = NOME_BANCO_SQLITE } 
         await txn.runAsync('DELETE FROM pontos_gps');
         await txn.runAsync('DELETE FROM rotas_campo');
         await txn.runAsync('DELETE FROM sync_fila');
+        await txn.runAsync('DELETE FROM ruas_nao_oficiais');
         return { ok: true };
       });
     },
@@ -929,6 +956,117 @@ export function criarDriverSqliteCore({ sqlite, nomeBanco = NOME_BANCO_SQLITE } 
         await txn.runAsync('DELETE FROM planejamentos_visitas');
         return { ok: true };
       });
+    },
+
+    async saveRuaNaoOficial(rua) {
+      if (!rua?.id) throw new Error('Rua não oficial inválida.');
+      const db = await abrirBanco();
+      const agora = new Date().toISOString();
+      await db.runAsync(
+        `INSERT OR REPLACE INTO ruas_nao_oficiais
+         (id, nome, observacao, geometria_json, extensao_metros, data_registro, origem, atualizado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          String(rua.id),
+          String(rua.nome || ''),
+          String(rua.observacao || ''),
+          JSON.stringify(rua.geometria || rua.geometry),
+          Number(rua.extensaoMetros || 0),
+          String(rua.dataRegistro || agora),
+          String(rua.origem || 'apk'),
+          String(rua.atualizadoEm || agora),
+        ],
+      );
+      return rua;
+    },
+
+    async listRuasNaoOficiais() {
+      const db = await abrirBanco();
+      const rows = (await db.getAllAsync(
+        'SELECT * FROM ruas_nao_oficiais ORDER BY data_registro DESC',
+      )) || [];
+      return rows.map((row) => {
+        const geometria = safeParse(row.geometria_json, null);
+        const totalPontos =
+          geometria?.type === 'MultiLineString' && Array.isArray(geometria.coordinates)
+            ? geometria.coordinates.reduce((acc, parte) => acc + (Array.isArray(parte) ? parte.length : 0), 0)
+            : Array.isArray(geometria?.coordinates)
+              ? geometria.coordinates.length
+              : 0;
+        return {
+          id: row.id,
+          nome: row.nome,
+          observacao: row.observacao || '',
+          geometria,
+          geometry: geometria,
+          extensaoMetros: Number(row.extensao_metros || 0),
+          totalPontos,
+          dataRegistro: row.data_registro,
+          origem: row.origem || 'apk',
+          atualizadoEm: row.atualizado_em,
+        };
+      }).filter((r) => {
+        const g = r.geometria;
+        if (!g || !Array.isArray(g.coordinates)) return false;
+        if (g.type === 'LineString') return g.coordinates.length >= 2;
+        if (g.type === 'MultiLineString') return g.coordinates.some((p) => Array.isArray(p) && p.length >= 2);
+        return false;
+      });
+    },
+
+    async deleteRuaNaoOficial(id) {
+      const db = await abrirBanco();
+      const res = await db.runAsync('DELETE FROM ruas_nao_oficiais WHERE id = ?', [String(id)]);
+      return { ok: true, removida: Number(res?.changes || 0) > 0 };
+    },
+
+    async saveLogsSistema(lista) {
+      const db = await abrirBanco();
+      const registros = Array.isArray(lista) ? lista : [];
+      return executarTransacao(db, async (txn) => {
+        await txn.runAsync('DELETE FROM logs_sistema');
+        for (let i = 0; i < registros.length; i += 1) {
+          const item = registros[i];
+          if (!item?.id) continue;
+          const ms = Date.parse(item.timestamp);
+          await txn.runAsync(
+            `INSERT INTO logs_sistema
+             (id, timestamp, nivel, categoria, acao, mensagem, detalhes_json, plataforma, versao_app, criado_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              String(item.id),
+              String(item.timestamp || new Date().toISOString()),
+              String(item.nivel || 'INFO'),
+              String(item.categoria || 'sistema'),
+              String(item.acao || 'evento'),
+              String(item.mensagem || ''),
+              item.detalhes ? JSON.stringify(item.detalhes) : null,
+              String(item.plataforma || 'apk'),
+              String(item.versaoApp || '1.0.0'),
+              Number.isFinite(ms) ? ms : i,
+            ],
+          );
+        }
+        return { ok: true, total: registros.length };
+      });
+    },
+
+    async listLogsSistema() {
+      const db = await abrirBanco();
+      const rows = (await db.getAllAsync(
+        'SELECT * FROM logs_sistema ORDER BY criado_ms ASC',
+      )) || [];
+      return rows.map((row) => ({
+        id: row.id,
+        timestamp: row.timestamp,
+        nivel: row.nivel,
+        categoria: row.categoria,
+        acao: row.acao,
+        mensagem: row.mensagem,
+        detalhes: safeParse(row.detalhes_json, undefined),
+        plataforma: row.plataforma,
+        versaoApp: row.versao_app,
+      }));
     },
   };
 }

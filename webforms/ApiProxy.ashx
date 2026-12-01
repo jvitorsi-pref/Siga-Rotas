@@ -33,6 +33,7 @@ namespace SigaRotas
             "/api/ocorrencias",
             "/api/ocorrencias/interagir",
             "/api/ocorrencias/segmento",
+            "/api/ocorrencias/limpar",
             "/api/endereco-digital",
             "/api/diagnostics",
             "/api/updates",

@@ -588,8 +588,13 @@ test('Cenário realista com 700 pacientes, 5 planejados, visitas concluídas/pen
   const expPendentesBytes = exportarPlanilhaVisitasXlsx(planoCampo, { apenasNaoVisitados: true, agora });
   const parsedPendentes = parseXlsxBuffer(expPendentesBytes);
   assert.equal(parsedPendentes.ok, true);
-  assert.equal(parsedPendentes.sheets[0].rows.length, 697);
-  assert.equal(parsedPendentes.sheets[0].rows.every((r) => r.values.visitado === 'NÃO'), true);
+  // Mantém todos os 700 pacientes com coluna visitado ('SIM'/'NÃO') intacta, ordenando não visitados primeiro!
+  assert.equal(parsedPendentes.sheets[0].rows.length, 700);
+  const naoVisitadosExport = parsedPendentes.sheets[0].rows.slice(0, 697);
+  const visitadosExport = parsedPendentes.sheets[0].rows.slice(697);
+  assert.equal(naoVisitadosExport.every((r) => r.values.visitado === 'NÃO'), true);
+  assert.equal(visitadosExport.length, 3);
+  assert.equal(visitadosExport.every((r) => r.values.visitado === 'SIM'), true);
 
   // Reimportar planilha completa preservando plano existente e em novo ciclo sem duplicar nem perder dados
   const previewReimport = prepararImportacaoPlanilha({
@@ -752,6 +757,6 @@ test('Interface Web e APK mantêm modal do mapa e 4 ações exclusivas na aba Pl
   assert.match(appJs, /abrirModalDetalheVisitaWeb/);
   assert.match(appJs, /descreverDetalhesVisita/);
   assert.match(appJs, /data-visit-move="up"[\s\S]*data-visit-move="down"[\s\S]*data-visit-replace-start="1"[\s\S]*data-visit-plan-remove="1"/);
-  assert.match(swJs, /siga-rotas-v22/);
+  assert.match(swJs, /siga-rotas-v24/);
 });
 

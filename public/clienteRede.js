@@ -30,9 +30,12 @@ import { normalizarPreferencias } from '../ocorrencias/preferencias.js';
 import {
   aplicarInteracao,
   associarSegmentoDaRede,
+  associarTrechoDelimitado,
   atualizarExpiracoes,
   criarOcorrencia,
 } from '../ocorrencias/regras.js';
+
+export const STORAGE_KEY_OCORRENCIAS_LOCAIS = 'siga_rotas_ocorrencias_locais_v1';
 import { calcularRotaComAlternativas } from '../ocorrencias/roteamentoAlternativo.js';
 
 function limparTexto(valor) {
@@ -240,10 +243,35 @@ export function criarClienteRede(opcoes = {}) {
     opcoes.snapshotModuleLoader ||
     (() => import('./network.snapshot.js'));
 
+  const storageLocais =
+    opcoes.localStorage ??
+    (typeof globalThis.localStorage === 'object' ? globalThis.localStorage : null);
+
+  function lerOcorrenciasPersistidas() {
+    if (!storageLocais || typeof storageLocais.getItem !== 'function') return [];
+    try {
+      const raw = storageLocais.getItem(STORAGE_KEY_OCORRENCIAS_LOCAIS);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function gravarOcorrenciasPersistidas(lista) {
+    if (!storageLocais || typeof storageLocais.setItem !== 'function') return;
+    try {
+      storageLocais.setItem(STORAGE_KEY_OCORRENCIAS_LOCAIS, JSON.stringify(lista));
+    } catch {
+      /* ignora quota localStorage */
+    }
+  }
+
   let promessaModo = null;
   let promessaRede = null;
   let estadoRede = null;
-  let ocorrenciasLocais = [];
+  let ocorrenciasLocais = lerOcorrenciasPersistidas();
 
   function construirEstadoSnapshot(snap, avisosIniciais = []) {
     const t0 = Date.now();
@@ -644,19 +672,46 @@ export function criarClienteRede(opcoes = {}) {
           ? Number(featureRaw)
           : null;
       const rede = await garantirRede(resolucao?.fallbackReason || null);
-      const seg = associarSegmentoDaRede(rede.graph, {
-        latitude: lat,
-        longitude: lon,
-        featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
-      });
+      const pontoFim =
+        corpo?.pontoFim &&
+        Number.isFinite(Number(corpo.pontoFim.latitude)) &&
+        Number.isFinite(Number(corpo.pontoFim.longitude))
+          ? {
+              latitude: Number(corpo.pontoFim.latitude),
+              longitude: Number(corpo.pontoFim.longitude),
+            }
+          : null;
+      const seg = pontoFim
+        ? associarTrechoDelimitado(rede.graph, {
+            pontoInicio: { latitude: lat, longitude: lon },
+            pontoFim,
+            featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
+          })
+        : associarSegmentoDaRede(rede.graph, {
+            latitude: lat,
+            longitude: lon,
+            featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
+          });
       return respostaJson(seg.ok ? 200 : 422, seg);
+    }
+
+    if (
+      (pathname === '/api/ocorrencias/limpar' && init?.method?.toUpperCase() === 'POST') ||
+      (pathname === '/api/ocorrencias' && init?.method?.toUpperCase() === 'DELETE')
+    ) {
+      const removidas = ocorrenciasLocais.length;
+      limparOcorrenciasLocais();
+      return respostaJson(200, { ok: true, removidas });
     }
 
     if (pathname === '/api/ocorrencias' && (!init?.method || init.method.toUpperCase() === 'GET')) {
       const incluirInativas = searchParams.get('incluirInativas') === 'true';
       const categoria = searchParams.get('categoria') || null;
       const { ocorrencias, mudou } = atualizarExpiracoes(ocorrenciasLocais);
-      if (mudou) ocorrenciasLocais = ocorrencias;
+      if (mudou) {
+        ocorrenciasLocais = ocorrencias;
+        gravarOcorrenciasPersistidas(ocorrenciasLocais);
+      }
       let lista = ocorrencias;
       if (!incluirInativas) {
         lista = lista.filter(
@@ -695,6 +750,7 @@ export function criarClienteRede(opcoes = {}) {
         return respostaJson(status, resReg);
       }
       ocorrenciasLocais = [resReg.ocorrencia, ...ocorrenciasLocais];
+      gravarOcorrenciasPersistidas(ocorrenciasLocais);
       return respostaJson(201, resReg);
     }
 
@@ -730,6 +786,7 @@ export function criarClienteRede(opcoes = {}) {
       const copia = ocorrenciasLocais.slice();
       copia[idx] = resInt.ocorrencia;
       ocorrenciasLocais = copia;
+      gravarOcorrenciasPersistidas(ocorrenciasLocais);
       return respostaJson(200, resInt);
     }
 
@@ -764,6 +821,13 @@ export function criarClienteRede(opcoes = {}) {
 
   function limparOcorrenciasLocais() {
     ocorrenciasLocais = [];
+    if (storageLocais && typeof storageLocais.removeItem === 'function') {
+      try {
+        storageLocais.removeItem(STORAGE_KEY_OCORRENCIAS_LOCAIS);
+      } catch {
+        throw new Error('Falha ao limpar ocorrências persistidas no armazenamento local.');
+      }
+    }
     return { ok: true };
   }
 

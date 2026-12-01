@@ -3,6 +3,7 @@ import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { CATEGORIAS_OCORRENCIA } from '../ocorrencias/catalogo.js';
 import { MODOS_PREFERENCIA, normalizarPreferencias } from '../ocorrencias/preferencias.js';
 import { COLORS } from '../theme/colors';
+import { OccurrenceCategoryIcon } from './OccurrenceCategoryIcon.js';
 
 const OPCOES_MODO = [
   { id: MODOS_PREFERENCIA.CONSIDERAR, rotulo: 'Equilibrada (considera alertas e evita bloqueios)' },
@@ -86,6 +87,11 @@ export function RoutePreferencesSection({
                   accessibilityState={{ checked: ativo }}
                   onPress={() => alternarCategoria(cat.id)}
                 >
+                  <OccurrenceCategoryIcon
+                    categoriaId={cat.id}
+                    size={12}
+                    color={ativo ? '#ffffff' : (cat.cor || COLORS.textSecondary)}
+                  />
                   <Text style={[styles.chipText, ativo && styles.chipTextActive]}>
                     {cat.rotulo}
                   </Text>
@@ -168,6 +174,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 14,

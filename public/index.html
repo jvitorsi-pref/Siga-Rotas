@@ -115,13 +115,13 @@
           </div>
 
           <div id="visit-list" class="visit-list">
-            <p class="campo-vazio">Importe uma planilha Excel (.xlsx) com pacientes, prioridades, condições e ordem de planejamento opcional.</p>
+            <p class="campo-vazio">Importe uma planilha Excel (.xlsx) no padrão de 7 colunas (id_paciente, nome_paciente, endereco_digital, ultima_visita, condicao, ordem_planejamento e visitado). A prioridade é calculada automaticamente.</p>
           </div>
 
           <div id="visit-recommendations-box" class="visit-recommend-box" hidden></div>
 
           <button type="button" id="visit-clear-btn" class="btn btn--danger-outline btn--block" hidden>Limpar planejamento local</button>
-          <p class="visit-clinical-note">Recomendações apoiam a decisão do ACS com base em prioridade/condição cadastrada, tempo sem visita e proximidade geográfica, sem diagnósticos automáticos; a ordem final é sempre definida pelo ACS.</p>
+          <p class="visit-clinical-note">Recomendações apoiam a decisão do ACS com prioridade automática baseada na condição cadastrada, tempo sem visita e proximidade geográfica, sem diagnósticos automáticos; a ordem final é sempre definida pelo ACS.</p>
         </div>
       </details>
     </section>
@@ -158,7 +158,7 @@
             </label>
             <label class="prefs-mode">
               <input type="radio" name="prefmodo" value="ignorar" />
-              <span><b>Ignorar alertas</b><i>usa sempre o menor caminho da rede</i></span>
+              <span><b>Ignorar alertas</b><i>usa sempre o menor caminho entre os pontos</i></span>
             </label>
           </div>
           <div class="prefs-evitar">
@@ -194,6 +194,39 @@
           <button id="campo-limpar-dados-locais" class="btn btn--danger-outline btn--block" type="button">
             Limpar dados locais
           </button>
+        </div>
+      </details>
+
+      <details class="saved-routes-box" id="ruas-nao-oficiais-box">
+        <summary class="prefs-box__summary">
+          <span>Ruas registradas localmente</span>
+          <span class="prefs-box__badge" id="ruas-nao-oficiais-count">0</span>
+        </summary>
+        <div class="saved-routes-box__body" id="ruas-nao-oficiais-lista">
+          <p class="campo-vazio">Nenhuma rua ou passagem não oficial registrada.</p>
+        </div>
+        <div class="saved-routes-box__foot">
+          <button id="ruas-export-geojson-btn" class="btn btn--ghost btn--block" type="button">
+            Exportar ruas (.geojson)
+          </button>
+        </div>
+      </details>
+
+      <details class="saved-routes-box" id="logs-sistema-box">
+        <summary class="prefs-box__summary">
+          <span>Registros para suporte</span>
+          <span class="prefs-box__badge" id="logs-sistema-count">0</span>
+        </summary>
+        <div class="saved-routes-box__body">
+          <p class="campo-vazio" id="logs-sistema-resumo">
+            Eventos técnicos e erros registrados automaticamente para suporte (sem dados pessoais de pacientes).
+          </p>
+        </div>
+        <div class="saved-routes-box__foot">
+          <button id="logs-export-zip-btn" class="btn btn--export btn--block" type="button">
+            Exportar registros (.zip)
+          </button>
+          <p id="logs-export-feedback" class="gpx-feedback" role="status" hidden></p>
         </div>
       </details>
     </section>
@@ -344,6 +377,26 @@
 
       <button
         type="button"
+        class="map-action-btn map-action-btn--street"
+        id="street-draw-btn"
+        aria-label="Adicionar rua"
+        title="Adicionar rua"
+        aria-pressed="false"
+      >
+        <svg class="street-add-svg" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M3.5 20.5 7.5 3.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+          <path d="M14.5 3.5 16.5 11.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+          <line x1="10.8" y1="5.5" x2="10.4" y2="8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="9.7" y1="11.5" x2="9.3" y2="14.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <line x1="8.6" y1="17.3" x2="8.3" y2="19.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          <circle class="street-add-svg__badge" cx="17.5" cy="17.5" r="5.5" fill="#16a34a" stroke="#ffffff" stroke-width="1.6" />
+          <path class="street-add-svg__plus" d="M17.5 15v5M15 17.5h5" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" />
+        </svg>
+        <span class="map-action-btn__street-label">Adicionar rua</span>
+      </button>
+
+      <button
+        type="button"
         class="map-action-btn map-action-btn--legend"
         id="legend-toggle-btn"
         aria-label="Abrir legenda"
@@ -360,8 +413,9 @@
         title="Clique na legenda para fechar"
         hidden
       >
-        <div><span class="swatch swatch--axis"></span> Eixo viário oficial</div>
-        <div><span class="swatch swatch--axis-unofficial"></span> Eixo não oficializado</div>
+        <div><span class="swatch swatch--axis"></span> Rua oficial</div>
+        <div><span class="swatch swatch--axis-unofficial"></span> Rua não oficializada</div>
+        <div><span class="swatch swatch--street-local"></span> Rua/passagem local</div>
         <div><span class="swatch swatch--route"></span> Rota selecionada</div>
         <div id="legend-alt" hidden><span class="swatch swatch--route-alt"></span> Rota alternativa</div>
         <div id="legend-return"><span class="swatch swatch--route-return"></span> Retorno a A</div>
@@ -372,8 +426,8 @@
         <div id="legend-visits" hidden><span class="swatch swatch--visit"></span> Visitas planejadas</div>
         <div class="legend__occ-group" id="legend-occ">
           <div><span class="swatch swatch--occ-info"></span> Informativo</div>
-          <div><span class="swatch swatch--occ-penaliza"></span> Custo aumentado</div>
-          <div><span class="swatch swatch--occ-evita"></span> Evita o trecho</div>
+          <div><span class="swatch swatch--occ-penaliza"></span> Dificulta a passagem</div>
+          <div><span class="swatch swatch--occ-evita"></span> Evitar passagem</div>
         </div>
         <div id="legend-trechos" class="legend__trechos" hidden>
           <div class="legend__titulo">
@@ -396,6 +450,13 @@
     <div class="pick-banner" id="pick-banner" hidden>
       Clique no mapa para definir a <strong id="pick-label">origem</strong>
       <button type="button" id="pick-cancel">Cancelar</button>
+    </div>
+
+    <div class="street-draw-banner" id="street-draw-banner" hidden>
+      <span id="street-draw-status">Adicionar rua: clique diretamente sobre uma rua ou viela no mapa</span>
+      <div class="street-draw-banner__actions">
+        <button type="button" id="street-draw-cancel">Cancelar</button>
+      </div>
     </div>
 
     <!--
@@ -477,57 +538,84 @@
       <div class="sim-panel__estado" id="sim-estado"></div>
     </div>
 
-    <!-- Modal de registro colaborativo de ocorrência no segmento da via -->
-    <div class="occ-modal" id="occ-modal" role="dialog" aria-modal="true" aria-labelledby="occ-modal-titulo" hidden>
-      <div class="occ-modal__card">
+    <!-- Modal de registro pontual de ocorrência em etapas visuais -->
+    <div class="occ-modal occ-modal--sheet" id="occ-modal" role="dialog" aria-modal="true" aria-labelledby="occ-modal-titulo" hidden>
+      <div class="occ-modal__card occ-modal__card--steps">
         <div class="occ-modal__head">
-          <strong id="occ-modal-titulo">Registrar ocorrência no trecho</strong>
+          <div>
+            <strong id="occ-modal-titulo">Registrar ocorrência</strong>
+            <div class="occ-modal__sub">Registro pontual em 5 etapas simples</div>
+          </div>
           <button type="button" class="occ-modal__close" id="occ-modal-fechar" aria-label="Fechar">&#10005;</button>
         </div>
-        <form id="occ-form" class="occ-form">
-          <div class="occ-seg-box" id="occ-seg-box">
-            <div class="occ-seg-box__via" id="occ-seg-via">Selecionando segmento…</div>
-            <div class="occ-seg-box__meta" id="occ-seg-meta"></div>
-            <label class="occ-seg-select-wrap" id="occ-seg-select-wrap" hidden>
-              <span>Outro trecho próximo:</span>
-              <select id="occ-seg-select"></select>
-            </label>
+        <form id="occ-form" class="occ-form occ-form--steps">
+          <div class="occ-step">
+            <div class="occ-step__header">
+              <span class="occ-step__num">1</span>
+              <span class="occ-step__title">Categoria da ocorrência</span>
+            </div>
+            <div class="occ-cats occ-cats--cards" id="occ-cats"></div>
           </div>
 
-          <div class="occ-field">
-            <label class="occ-field__label">Tipo de condição</label>
-            <div class="occ-cats" id="occ-cats"></div>
-          </div>
-
-          <div class="occ-field">
-            <label class="occ-field__label">Como esta condição afeta o trecho</label>
-            <div class="occ-radios" id="occ-classifs"></div>
-          </div>
-
-          <div class="occ-field">
-            <label class="occ-field__label">Duração esperada</label>
-            <div class="occ-temp-row">
-              <label class="occ-chip">
+          <div class="occ-step">
+            <div class="occ-step__header">
+              <span class="occ-step__num">2</span>
+              <span class="occ-step__title">Impacto na passagem</span>
+            </div>
+            <div class="occ-impact-grid" id="occ-classifs"></div>
+            <div class="occ-temp-row occ-temp-row--compact">
+              <label class="occ-chip occ-chip--pill">
                 <input type="radio" name="occ_temp" value="temporaria" checked />
                 <span>Temporária</span>
               </label>
-              <label class="occ-chip">
+              <label class="occ-chip occ-chip--pill">
                 <input type="radio" name="occ_temp" value="permanente" />
                 <span>Permanente</span>
               </label>
             </div>
           </div>
 
-          <div class="occ-field">
-            <label class="occ-field__label" for="occ-desc">Descrição breve (opcional)</label>
-            <textarea id="occ-desc" rows="2" maxlength="280" placeholder="Ex.: calçada interrompida próximo ao número 120"></textarea>
+          <div class="occ-step">
+            <div class="occ-step__header">
+              <span class="occ-step__num">3</span>
+              <span class="occ-step__title">Descrição <small>(opcional)</small></span>
+            </div>
+            <textarea id="occ-desc" rows="2" maxlength="280" placeholder="Ex.: escadaria sem corrimão próximo ao nº 120"></textarea>
+          </div>
+
+          <div class="occ-step">
+            <div class="occ-step__header">
+              <span class="occ-step__num">4</span>
+              <span class="occ-step__title">Localização no mapa</span>
+            </div>
+            <div class="occ-seg-box occ-seg-box--location" id="occ-seg-box">
+              <div class="occ-seg-box__row">
+                <div class="occ-seg-box__info">
+                  <div class="occ-seg-box__via" id="occ-seg-via">Nenhum ponto selecionado</div>
+                  <div class="occ-seg-box__meta" id="occ-seg-meta">Toque no botão abaixo e clique diretamente no ponto do mapa.</div>
+                </div>
+                <button type="button" class="btn btn--pick-point" id="occ-pick-point-btn">
+                  Selecionar ponto no mapa
+                </button>
+              </div>
+              <label class="occ-seg-select-wrap" id="occ-seg-select-wrap" hidden>
+                <span>Outra via próxima:</span>
+                <select id="occ-seg-select"></select>
+              </label>
+            </div>
           </div>
 
           <p class="occ-form__erro" id="occ-form-erro" hidden></p>
 
-          <div class="occ-modal__actions">
-            <button type="button" class="btn btn--ghost" id="occ-modal-cancelar">Cancelar</button>
-            <button type="submit" class="btn btn--primary" id="occ-modal-salvar">Salvar ocorrência</button>
+          <div class="occ-step occ-step--confirm">
+            <div class="occ-step__header">
+              <span class="occ-step__num">5</span>
+              <span class="occ-step__title">Confirmar registro</span>
+            </div>
+            <div class="occ-modal__actions">
+              <button type="button" class="btn btn--ghost" id="occ-modal-cancelar">Cancelar</button>
+              <button type="submit" class="btn btn--primary" id="occ-modal-salvar">Confirmar registro</button>
+            </div>
           </div>
         </form>
       </div>
@@ -635,6 +723,56 @@
             </button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Modal para confirmar e nomear rua/passagem selecionada no mapa -->
+    <div class="occ-modal occ-modal--sheet occ-modal--preview" id="street-modal" role="dialog" aria-modal="true" aria-labelledby="street-modal-titulo" hidden>
+      <div class="occ-modal__card">
+        <div class="occ-modal__head">
+          <div>
+            <strong id="street-modal-titulo">Adicionar rua não oficial</strong>
+            <div class="occ-modal__sub">Confira o destaque visual da via selecionada no mapa</div>
+          </div>
+          <button type="button" class="occ-modal__close" id="street-modal-fechar" aria-label="Fechar">&#10005;</button>
+        </div>
+        <form id="street-form" class="occ-form">
+          <div class="occ-seg-box occ-seg-box--street-preview">
+            <div class="occ-seg-box__via" id="street-meta-info">Rua selecionada no mapa</div>
+            <div class="occ-seg-box__meta" id="street-meta-sub">O traçado completo fica salvo no aparelho e pode ser exportado (não altera o cálculo automático das rotas).</div>
+          </div>
+          <div class="occ-field">
+            <label class="occ-field__label" for="street-nome-input">Nome da rua / passagem</label>
+            <input id="street-nome-input" class="campo-select" type="text" maxlength="120" required placeholder="Ex.: Viela da Esperança" />
+          </div>
+          <div class="occ-field">
+            <label class="occ-field__label" for="street-obs-input">Observação (opcional)</label>
+            <textarea id="street-obs-input" rows="2" maxlength="280" placeholder="Ex.: acesso de pedestres entre duas quadras"></textarea>
+          </div>
+          <p class="occ-form__erro" id="street-form-erro" hidden></p>
+          <div class="occ-modal__actions occ-modal__actions--wrap">
+            <button type="button" class="btn btn--ghost" id="street-modal-reselect">Escolher outra</button>
+            <button type="button" class="btn btn--ghost" id="street-modal-cancelar">Cancelar</button>
+            <button type="submit" class="btn btn--primary" id="street-modal-salvar">Salvar rua</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal de inspeção/exportação/exclusão de rua não oficial registrada -->
+    <div class="occ-detail" id="street-detail-modal" role="dialog" aria-labelledby="street-detail-titulo" hidden>
+      <div class="occ-detail__head">
+        <div>
+          <span class="occ-badge" style="background: rgba(13, 148, 136, 0.14); color: #0f766e; border-color: #0d9488;">Rua não oficial</span>
+          <h3 id="street-detail-titulo"></h3>
+        </div>
+        <button type="button" class="occ-modal__close" id="street-detail-fechar" aria-label="Fechar">&#10005;</button>
+      </div>
+      <div class="occ-detail__via" id="street-detail-meta"></div>
+      <p class="occ-detail__desc" id="street-detail-obs"></p>
+      <div class="occ-detail__actions">
+        <button type="button" class="mini occ-btn-act occ-btn-act--ok" id="street-detail-export">Exportar GeoJSON</button>
+        <button type="button" class="mini occ-btn-act occ-btn-act--warn" id="street-detail-delete">Excluir rua</button>
       </div>
     </div>
 

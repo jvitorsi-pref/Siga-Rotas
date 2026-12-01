@@ -47,6 +47,20 @@ export function criarSincronizacaoMapa(enviar) {
     if (p.highlightSegments !== undefined && ultimo.highlightSegments !== p.highlightSegments) {
       enviar({ type: 'SET_HIGHLIGHT_SEGMENTS', segments: p.highlightSegments || VAZIO });
     }
+    if (p.unofficialStreets !== undefined && ultimo.unofficialStreets !== p.unofficialStreets) {
+      enviar({ type: 'SET_UNOFFICIAL_STREETS', streets: p.unofficialStreets || VAZIO });
+    }
+    if (
+      (p.draftStreetVertices !== undefined && ultimo.draftStreetVertices !== p.draftStreetVertices) ||
+      (p.draftStreetGeometry !== undefined && ultimo.draftStreetGeometry !== p.draftStreetGeometry)
+    ) {
+      enviar({
+        type: 'SET_DRAFT_STREET',
+        vertices: p.draftStreetVertices || VAZIO,
+        geometry: p.draftStreetGeometry || null,
+        fit: Boolean(p.draftStreetGeometry),
+      });
+    }
     if (p.gpsTrailGeometry !== undefined && ultimo.gpsTrailGeometry !== p.gpsTrailGeometry) {
       enviar({ type: 'SET_GPS_TRAIL', geometry: p.gpsTrailGeometry || null });
     }

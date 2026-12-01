@@ -10,7 +10,7 @@
 import { ENTIDADE_SYNC, SYNC_STATUS, TIPO_ROTA } from '../campo/modeloCampo.js';
 
 export const NOME_BANCO_INDEXEDDB = 'siga_rotas_campo_db';
-export const VERSAO_BANCO_INDEXEDDB = 2;
+export const VERSAO_BANCO_INDEXEDDB = 3;
 
 const STORES = Object.freeze({
   ROTAS: 'rotas_campo',
@@ -20,6 +20,9 @@ const STORES = Object.freeze({
   SYNC_FILA: 'sync_fila',
   CACHE_REDE: 'cache_rede',
   PLANEJAMENTO: 'planejamento_visitas',
+  OCORRENCIAS_LOCAIS: 'ocorrencias_locais',
+  RUAS_NAO_OFICIAIS: 'ruas_nao_oficiais',
+  LOGS_SISTEMA: 'logs_sistema',
 });
 
 function reqParaPromise(req) {
@@ -73,6 +76,15 @@ function garantirStores(db) {
   }
   if (!db.objectStoreNames.contains(STORES.PLANEJAMENTO)) {
     db.createObjectStore(STORES.PLANEJAMENTO, { keyPath: 'chave' });
+  }
+  if (!db.objectStoreNames.contains(STORES.OCORRENCIAS_LOCAIS)) {
+    db.createObjectStore(STORES.OCORRENCIAS_LOCAIS, { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains(STORES.RUAS_NAO_OFICIAIS)) {
+    db.createObjectStore(STORES.RUAS_NAO_OFICIAIS, { keyPath: 'id' });
+  }
+  if (!db.objectStoreNames.contains(STORES.LOGS_SISTEMA)) {
+    db.createObjectStore(STORES.LOGS_SISTEMA, { keyPath: 'chave' });
   }
 }
 
@@ -416,7 +428,15 @@ export function criarDriverIndexedDB({
     async clearDadosLocaisCampo() {
       const db = await abrirBanco();
       const tx = db.transaction(
-        [STORES.EVENTOS, STORES.OBSERVACOES, STORES.PONTOS_GPS, STORES.ROTAS, STORES.SYNC_FILA],
+        [
+          STORES.EVENTOS,
+          STORES.OBSERVACOES,
+          STORES.PONTOS_GPS,
+          STORES.ROTAS,
+          STORES.SYNC_FILA,
+          STORES.OCORRENCIAS_LOCAIS,
+          STORES.RUAS_NAO_OFICIAIS,
+        ],
         'readwrite',
       );
       tx.objectStore(STORES.EVENTOS).clear();
@@ -424,6 +444,102 @@ export function criarDriverIndexedDB({
       tx.objectStore(STORES.PONTOS_GPS).clear();
       tx.objectStore(STORES.ROTAS).clear();
       tx.objectStore(STORES.SYNC_FILA).clear();
+      tx.objectStore(STORES.OCORRENCIAS_LOCAIS).clear();
+      tx.objectStore(STORES.RUAS_NAO_OFICIAIS).clear();
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async listOcorrenciasLocais() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.OCORRENCIAS_LOCAIS], 'readonly');
+      return (await reqParaPromise(tx.objectStore(STORES.OCORRENCIAS_LOCAIS).getAll())) || [];
+    },
+
+    async putOcorrenciaLocal(ocorrencia) {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.OCORRENCIAS_LOCAIS], 'readwrite');
+      tx.objectStore(STORES.OCORRENCIAS_LOCAIS).put(ocorrencia);
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async replaceOcorrenciasLocais(lista = []) {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.OCORRENCIAS_LOCAIS], 'readwrite');
+      const store = tx.objectStore(STORES.OCORRENCIAS_LOCAIS);
+      store.clear();
+      for (const item of lista || []) {
+        if (item?.id) store.put(item);
+      }
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async clearOcorrenciasLocais() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.OCORRENCIAS_LOCAIS], 'readwrite');
+      tx.objectStore(STORES.OCORRENCIAS_LOCAIS).clear();
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async listRuasNaoOficiais() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.RUAS_NAO_OFICIAIS], 'readonly');
+      const rows = (await reqParaPromise(tx.objectStore(STORES.RUAS_NAO_OFICIAIS).getAll())) || [];
+      return rows.sort((a, b) =>
+        String(b.dataRegistro || '').localeCompare(String(a.dataRegistro || '')),
+      );
+    },
+
+    async putRuaNaoOficial(rua) {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.RUAS_NAO_OFICIAIS], 'readwrite');
+      tx.objectStore(STORES.RUAS_NAO_OFICIAIS).put(rua);
+      await txParaPromise(tx);
+      return { ok: true, rua };
+    },
+
+    async deleteRuaNaoOficial(id) {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.RUAS_NAO_OFICIAIS], 'readwrite');
+      tx.objectStore(STORES.RUAS_NAO_OFICIAIS).delete(id);
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async clearRuasNaoOficiais() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.RUAS_NAO_OFICIAIS], 'readwrite');
+      tx.objectStore(STORES.RUAS_NAO_OFICIAIS).clear();
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async getLogsSistema() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.LOGS_SISTEMA], 'readonly');
+      const row = await reqParaPromise(tx.objectStore(STORES.LOGS_SISTEMA).get('registros'));
+      return Array.isArray(row?.logs) ? row.logs : [];
+    },
+
+    async saveLogsSistema(logs = []) {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.LOGS_SISTEMA], 'readwrite');
+      tx.objectStore(STORES.LOGS_SISTEMA).put({
+        chave: 'registros',
+        logs: Array.isArray(logs) ? logs : [],
+        atualizadoEm: new Date().toISOString(),
+      });
+      await txParaPromise(tx);
+      return { ok: true };
+    },
+
+    async clearLogsSistema() {
+      const db = await abrirBanco();
+      const tx = db.transaction([STORES.LOGS_SISTEMA], 'readwrite');
+      tx.objectStore(STORES.LOGS_SISTEMA).clear();
       await txParaPromise(tx);
       return { ok: true };
     },

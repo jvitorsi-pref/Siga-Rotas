@@ -39,7 +39,10 @@ import {
   CLASSIFICACAO_META,
 } from '../ocorrencias/catalogo.js';
 import { normalizarPreferencias } from '../ocorrencias/preferencias.js';
-import { associarSegmentoDaRede } from '../ocorrencias/regras.js';
+import {
+  associarSegmentoDaRede,
+  associarTrechoDelimitado,
+} from '../ocorrencias/regras.js';
 import { calcularRotaComAlternativas } from '../ocorrencias/roteamentoAlternativo.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -534,12 +537,36 @@ export function createServer(options = {}) {
             ? Number(featureIdRaw)
             : null;
         const state = await service.ensureReady();
-        const seg = associarSegmentoDaRede(state.graph, {
-          latitude: lat,
-          longitude: lon,
-          featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
-        });
+        const pontoFim =
+          corpo?.pontoFim &&
+          Number.isFinite(Number(corpo.pontoFim.latitude)) &&
+          Number.isFinite(Number(corpo.pontoFim.longitude))
+            ? {
+                latitude: Number(corpo.pontoFim.latitude),
+                longitude: Number(corpo.pontoFim.longitude),
+              }
+            : null;
+        const seg = pontoFim
+          ? associarTrechoDelimitado(state.graph, {
+              pontoInicio: { latitude: lat, longitude: lon },
+              pontoFim,
+              featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
+            })
+          : associarSegmentoDaRede(state.graph, {
+              latitude: lat,
+              longitude: lon,
+              featureIdPreferido: Number.isFinite(featureIdPreferido) ? featureIdPreferido : null,
+            });
         sendJson(res, seg.ok ? 200 : 422, seg, false, cors);
+        return;
+      }
+
+      if (
+        (pathname === '/api/ocorrencias/limpar' && req.method === 'POST') ||
+        (pathname === '/api/ocorrencias' && req.method === 'DELETE')
+      ) {
+        const resLimpeza = await ocorrenciasService.limpar();
+        sendJson(res, 200, resLimpeza, false, cors);
         return;
       }
 

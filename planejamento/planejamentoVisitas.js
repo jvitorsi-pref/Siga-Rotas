@@ -22,7 +22,9 @@ import { routeOnGraph } from '../core/router.js';
 import {
   PRIORIDADE_CRONOGRAMA,
   STATUS_VISITA,
+  calcularPrioridadeAutomaticaVisita,
   calcularTempoTranscorrido,
+  contemTermoAtencaoCondicao,
   criarPeriodoPlanejamento,
   criarPlanoVisitasVazio,
   diasEntreDatas,
@@ -39,29 +41,6 @@ const PESO_PRIORIDADE_CRONOGRAMA = Object.freeze({
   [PRIORIDADE_CRONOGRAMA.MEDIA]: 15,
   [PRIORIDADE_CRONOGRAMA.BAIXA]: 5,
 });
-
-const TERMOS_CONDICAO_ATENCAO = [
-  'urgente',
-  'acamad',
-  'gestante',
-  'puerper',
-  'recem',
-  'curativo',
-  'alta hospitalar',
-  'critico',
-  'alerta',
-  'priorit',
-  'ferida',
-  'oxigenio',
-  'insulina',
-  'risco',
-];
-
-function contemTermoAtencaoCondicao(condicao) {
-  const norm = normalizarTextoChave(condicao);
-  if (!norm) return false;
-  return TERMOS_CONDICAO_ATENCAO.some((termo) => norm.includes(termo));
-}
 
 function rotuloPrioridade(prioridade) {
   if (prioridade === PRIORIDADE_CRONOGRAMA.ALTA) return 'Alta';
@@ -140,6 +119,18 @@ export function descreverDetalhesVisita(visita, { agora = Date.now() } = {}) {
     statusVisitaTexto = 'Não realizada (visitado: NÃO)';
   }
 
+  const prioridadeAtual =
+    !visita.prioridadeCronograma || visita.prioridadeOrigem === 'automatica'
+      ? calcularPrioridadeAutomaticaVisita(
+          {
+            condicao: visita.condicao,
+            ultimaVisitaEm: visita.ultimaVisitaEm,
+            status: statusNorm,
+          },
+          { agora },
+        )
+      : visita.prioridadeCronograma;
+
   return {
     id: visita.id || null,
     pacienteId: visita.pacienteId || null,
@@ -147,7 +138,8 @@ export function descreverDetalhesVisita(visita, { agora = Date.now() } = {}) {
     nome: formatarNomePessoa(visita.nome) || 'Paciente',
     idPacienteTexto: visita.idPaciente ? String(visita.idPaciente) : 'Não informado',
     enderecoDigitalTexto,
-    prioridadeTexto: rotuloPrioridade(visita.prioridadeCronograma),
+    prioridadeTexto: rotuloPrioridade(prioridadeAtual),
+    prioridadeOrigem: visita.prioridadeOrigem || 'automatica',
     condicaoTexto,
     ultimaVisitaTexto,
     situacaoPlanejamentoTexto,
@@ -564,6 +556,7 @@ export function atualizarStatusVisita(
   const realizada = novoStatus === STATUS_VISITA.REALIZADA;
   let pacienteAtualizadoId = null;
   let novaUltimaVisitaPaciente = undefined;
+  let novaPrioridadePaciente = undefined;
 
   const visitas = plano.visitas.map((v) => {
     if (v.id !== visitaId && v.pacienteId !== visitaId && v.idPaciente !== visitaId) {
@@ -584,13 +577,29 @@ export function atualizarStatusVisita(
       ultimaVisitaAnterior = undefined;
     }
 
+    const prioridadeAtualizada =
+      v.prioridadeOrigem === 'planilha'
+        ? v.prioridadeCronograma
+        : v.prioridadeOrigem === 'automatica' || !v.prioridadeCronograma
+          ? calcularPrioridadeAutomaticaVisita(
+              {
+                condicao: v.condicao,
+                ultimaVisitaEm: ultimaVisitaFinal,
+                status: novoStatus,
+              },
+              { agora },
+            )
+          : v.prioridadeCronograma;
+
     novaUltimaVisitaPaciente = ultimaVisitaFinal;
+    novaPrioridadePaciente = prioridadeAtualizada;
     return {
       ...v,
       status: novoStatus,
       visitado: realizada,
       ultimaVisitaEm: ultimaVisitaFinal,
       ultimaVisitaEmAnterior: ultimaVisitaAnterior,
+      prioridadeCronograma: prioridadeAtualizada,
       concluidaEm: realizada ? agoraIso : null,
       observacoes: observacao != null ? String(observacao).trim() : v.observacoes,
       atualizadoEm: agoraIso,
@@ -604,6 +613,8 @@ export function atualizarStatusVisita(
       visitado: realizada,
       ultimaVisitaEm:
         novaUltimaVisitaPaciente !== undefined ? novaUltimaVisitaPaciente : p.ultimaVisitaEm,
+      prioridadeCronograma:
+        novaPrioridadePaciente !== undefined ? novaPrioridadePaciente : p.prioridadeCronograma,
       atualizadoEm: agoraIso,
     };
   });
@@ -1100,7 +1111,10 @@ export function recomendarVisitasParaPlanejamento(
     if (!coordenadaValidaVisita(v)) continue;
 
     // (A) Necessidade de atenção, prioridade e condição registrada (sem inventar diagnósticos)
-    const prio = v.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA;
+    const prio =
+      v.prioridadeOrigem === 'automatica' || !v.prioridadeCronograma
+        ? calcularPrioridadeAutomaticaVisita(v, { agora })
+        : v.prioridadeCronograma;
     let pontosAtencao = prio === PRIORIDADE_CRONOGRAMA.ALTA ? 1000 : prio === PRIORIDADE_CRONOGRAMA.BAIXA ? 100 : 420;
     const condicao = String(v.condicao || '').trim();
     const condicaoAtencao = contemTermoAtencaoCondicao(condicao);
@@ -1338,6 +1352,20 @@ export function planejarVisitasPeriodo(
         : prev?.status
           ? normalizarStatusVisita(prev.status, { planejada: planejadaBool })
           : normalizarStatusVisita(p.status, { planejada: planejadaBool });
+      const ultimaFinal = visitadoBool
+        ? (prev?.ultimaVisitaEm || p.ultimaVisitaEm || null)
+        : (p.ultimaVisitaEm ?? prev?.ultimaVisitaEm ?? null);
+      const condicaoFinal = p.condicao ?? prev?.condicao ?? '';
+      const prioridadeOrigemFinal =
+        p.prioridadeOrigem ||
+        (p.prioridadeCronograma ? 'planilha' : prev?.prioridadeOrigem || 'automatica');
+      const prioridadeFinal =
+        prioridadeOrigemFinal === 'planilha' && p.prioridadeCronograma
+          ? p.prioridadeCronograma
+          : calcularPrioridadeAutomaticaVisita(
+              { condicao: condicaoFinal, ultimaVisitaEm: ultimaFinal, status: statusBase },
+              { agora },
+            );
       return {
         id: prev?.id || `vis-${pacId}`,
         pacienteId: pacId,
@@ -1351,11 +1379,10 @@ export function planejarVisitasPeriodo(
         enderecoTexto: p.enderecoTexto || '',
         microarea: p.microarea || '',
         dataPrevista: p.dataPrevista ?? prev?.dataPrevista ?? null,
-        ultimaVisitaEm: visitadoBool
-          ? (prev?.ultimaVisitaEm || p.ultimaVisitaEm || null)
-          : (p.ultimaVisitaEm ?? prev?.ultimaVisitaEm ?? null),
-        prioridadeCronograma: p.prioridadeCronograma || PRIORIDADE_CRONOGRAMA.MEDIA,
-        condicao: p.condicao ?? prev?.condicao ?? '',
+        ultimaVisitaEm: ultimaFinal,
+        prioridadeCronograma: prioridadeFinal,
+        prioridadeOrigem: prioridadeOrigemFinal,
+        condicao: condicaoFinal,
         ordemPlanejamento,
         planejada: planejadaBool,
         visitado: visitadoBool,
