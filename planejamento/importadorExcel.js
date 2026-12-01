@@ -807,7 +807,9 @@ export function confirmarImportacaoPlanilha(
       microarea: pacienteObj.microarea,
       dataPrevista: item.dataPrevista ?? visAnt?.dataPrevista ?? null,
       ultimaVisitaEm: ultimaVisitaFinal,
-      ultimaVisitaEmAnterior: visAnt?.ultimaVisitaEmAnterior ?? null,
+      ...(visAnt?.ultimaVisitaEmAnterior !== undefined
+        ? { ultimaVisitaEmAnterior: visAnt.ultimaVisitaEmAnterior }
+        : {}),
       prioridadeCronograma: item.prioridadeCronograma,
       condicao: condicaoFinal,
       ordemPlanejamento: ordemFinal,

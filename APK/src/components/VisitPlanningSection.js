@@ -9,6 +9,7 @@ import {
   formatarDataPtBr,
 } from '../planejamento/modeloVisitas.js';
 import {
+  formatarNomePessoa,
   obterVisitasPlanejadasOrdenadas,
   pesquisarPacientesPlanejamento,
   recomendarVisitasParaPlanejamento,
@@ -68,6 +69,7 @@ export function VisitPlanningSection({
   const [filtroStatus, setFiltroStatus] = useState('planejadas');
   const [buscaTexto, setBuscaTexto] = useState('');
   const [substituindoId, setSubstituindoId] = useState(null);
+  const [buscaSubstituicao, setBuscaSubstituicao] = useState('');
   const [capacidadeTexto, setCapacidadeTexto] = useState(
     capacidadeVisitas != null ? String(capacidadeVisitas) : '',
   );
@@ -91,6 +93,12 @@ export function VisitPlanningSection({
   const visitaSubstituindo = substituindoId
     ? planejadasPendentes.find((v) => v.id === substituindoId) || null
     : null;
+  const disponiveisSubstituicao = visitaSubstituindo
+    ? pesquisarPacientesPlanejamento(plano, buscaSubstituicao.trim(), {
+        filtro: 'disponiveis',
+        limite: 18,
+      })
+    : [];
 
   const itensFiltroGeral = (() => {
     if (filtroStatus === 'realizadas') {
@@ -256,49 +264,58 @@ export function VisitPlanningSection({
                   <Text style={styles.sectionSubTitle}>
                     Resultados da busca ({buscaResultados.length}{buscaResultados.length === 15 ? '+' : ''})
                   </Text>
-                  {buscaResultados.map((item) => (
-                    <View key={`busca-${item.id}`} style={styles.searchRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.visitName} numberOfLines={1}>
-                          {item.nome} {item.idPaciente ? `(${item.idPaciente})` : ''}
-                        </Text>
-                        <Text style={styles.visitMeta}>
-                          {item.enderecoDigital || 'Sem Plus Code'} · {item.prioridadeLabel} · {item.rotuloTempo}
-                          {item.visitado ? ' · Visitado (SIM)' : item.ordemPlanejamento != null ? ` · Plano #${item.ordemPlanejamento}` : ''}
-                        </Text>
-                        {!!item.condicao && (
-                          <Text style={styles.visitReasons}>Condição: {item.condicao}</Text>
-                        )}
-                      </View>
-                      <View style={styles.searchRowBtns}>
-                        {visitaSubstituindo && !item.visitado && item.id !== visitaSubstituindo.id ? (
+                  {buscaResultados.map((item) => {
+                    const elegivelSubst =
+                      visitaSubstituindo &&
+                      !item.visitado &&
+                      item.ordemPlanejamento == null &&
+                      !item.planejado &&
+                      item.id !== visitaSubstituindo.id;
+                    return (
+                      <View key={`busca-${item.id}`} style={styles.searchRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.visitName} numberOfLines={1}>
+                            {formatarNomePessoa(item.nome) || item.nome} {item.idPaciente ? `(${item.idPaciente})` : ''}
+                          </Text>
+                          <Text style={styles.visitMeta}>
+                            {item.enderecoDigital || 'Sem Plus Code'} · {item.prioridadeLabel} · {item.rotuloTempo}
+                            {item.visitado ? ' · Visitado (SIM)' : item.ordemPlanejamento != null ? ` · Plano #${item.ordemPlanejamento}` : ''}
+                          </Text>
+                          {!!item.condicao && (
+                            <Text style={styles.visitReasons}>Condição: {item.condicao}</Text>
+                          )}
+                        </View>
+                        <View style={styles.searchRowBtns}>
+                          {elegivelSubst ? (
+                            <TouchableOpacity
+                              style={styles.includeBtn}
+                              onPress={() => {
+                                onReplacePatient?.(visitaSubstituindo.id, item.id);
+                                setSubstituindoId(null);
+                                setBuscaSubstituicao('');
+                                setBuscaTexto('');
+                              }}
+                            >
+                              <Text style={styles.includeBtnText}>⇄ Substituir #{visitaSubstituindo.ordemPlanejamento}</Text>
+                            </TouchableOpacity>
+                          ) : !item.visitado && item.ordemPlanejamento == null && !item.planejado ? (
+                            <TouchableOpacity
+                              style={styles.miniOkBtn}
+                              onPress={() => onAddPatientToPlan?.(item.id)}
+                            >
+                              <Text style={styles.miniOkText}>+ Planejar</Text>
+                            </TouchableOpacity>
+                          ) : null}
                           <TouchableOpacity
-                            style={styles.includeBtn}
-                            onPress={() => {
-                              onReplacePatient?.(visitaSubstituindo.id, item.id);
-                              setSubstituindoId(null);
-                              setBuscaTexto('');
-                            }}
+                            style={styles.miniNeutralBtn}
+                            onPress={() => onAddVisitToRoute?.(item)}
                           >
-                            <Text style={styles.includeBtnText}>⇄ Substituir #{visitaSubstituindo.ordemPlanejamento}</Text>
+                            <Text style={styles.miniNeutralText}>+ Rota</Text>
                           </TouchableOpacity>
-                        ) : !item.visitado && item.ordemPlanejamento == null ? (
-                          <TouchableOpacity
-                            style={styles.miniOkBtn}
-                            onPress={() => onAddPatientToPlan?.(item.id)}
-                          >
-                            <Text style={styles.miniOkText}>+ Planejar</Text>
-                          </TouchableOpacity>
-                        ) : null}
-                        <TouchableOpacity
-                          style={styles.miniNeutralBtn}
-                          onPress={() => onAddVisitToRoute?.(item)}
-                        >
-                          <Text style={styles.miniNeutralText}>+ Rota</Text>
-                        </TouchableOpacity>
+                        </View>
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               )}
             </>
@@ -306,12 +323,58 @@ export function VisitPlanningSection({
 
           {visitaSubstituindo && (
             <View style={styles.replaceBanner}>
-              <Text style={styles.replaceBannerText}>
-                Substituindo vaga #{visitaSubstituindo.ordemPlanejamento}: {visitaSubstituindo.nome}. Escolha abaixo ou na busca quem entra no lugar.
-              </Text>
-              <TouchableOpacity onPress={() => setSubstituindoId(null)}>
-                <Text style={styles.replaceCancelText}>Cancelar troca</Text>
-              </TouchableOpacity>
+              <View style={styles.replaceBannerHead}>
+                <Text style={[styles.replaceBannerText, { flex: 1 }]}>
+                  Substituindo vaga #{visitaSubstituindo.ordemPlanejamento}:{' '}
+                  {formatarNomePessoa(visitaSubstituindo.nome) || visitaSubstituindo.nome}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setSubstituindoId(null);
+                    setBuscaSubstituicao('');
+                  }}
+                >
+                  <Text style={styles.replaceCancelText}>Cancelar</Text>
+                </TouchableOpacity>
+              </View>
+              <TextInput
+                style={styles.replaceSearchInput}
+                value={buscaSubstituicao}
+                onChangeText={setBuscaSubstituicao}
+                placeholder="Filtrar paciente disponível da base territorial..."
+                placeholderTextColor={COLORS.muted}
+              />
+              {disponiveisSubstituicao.length === 0 ? (
+                <Text style={styles.emptyHint}>
+                  Nenhum paciente disponível na base territorial para este filtro.
+                </Text>
+              ) : (
+                <View style={styles.replaceList}>
+                  {disponiveisSubstituicao.map((item) => (
+                    <View key={`sub-${item.id}`} style={styles.replaceItem}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.visitName} numberOfLines={1}>
+                          {formatarNomePessoa(item.nome) || item.nome}
+                          {item.idPaciente ? ` (ID ${item.idPaciente})` : ''}
+                        </Text>
+                        <Text style={styles.visitMeta}>
+                          {item.enderecoDigital || 'Sem Plus Code'} · {item.prioridadeLabel}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.includeBtn}
+                        onPress={() => {
+                          onReplacePatient?.(visitaSubstituindo.id, item.id);
+                          setSubstituindoId(null);
+                          setBuscaSubstituicao('');
+                        }}
+                      >
+                        <Text style={styles.includeBtnText}>Selecionar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           )}
 
@@ -389,7 +452,7 @@ export function VisitPlanningSection({
                         onPress={() => onFocusVisit?.(visita)}
                       >
                         <Text style={styles.visitName} numberOfLines={1}>
-                          #{visita.ordemPlanejamento ?? idx + 1} · {visita.nome}
+                          #{visita.ordemPlanejamento ?? idx + 1} · {formatarNomePessoa(visita.nome) || visita.nome}
                         </Text>
                         <View style={[styles.statusBadge, { backgroundColor: meta.fundo, borderColor: meta.cor }]}>
                           <Text style={[styles.statusBadgeText, { color: meta.cor }]}>
@@ -408,6 +471,7 @@ export function VisitPlanningSection({
                         <TouchableOpacity
                           style={[styles.miniNeutralBtn, idx === 0 && styles.btnDisabled]}
                           disabled={idx === 0}
+                          accessibilityLabel="Mover para cima"
                           onPress={() => onReorderPatient?.(visita.id, 'up')}
                         >
                           <Text style={styles.miniNeutralText}>↑</Text>
@@ -415,6 +479,7 @@ export function VisitPlanningSection({
                         <TouchableOpacity
                           style={[styles.miniNeutralBtn, idx === planejadasPendentes.length - 1 && styles.btnDisabled]}
                           disabled={idx === planejadasPendentes.length - 1}
+                          accessibilityLabel="Mover para baixo"
                           onPress={() => onReorderPatient?.(visita.id, 'down')}
                         >
                           <Text style={styles.miniNeutralText}>↓</Text>
@@ -423,7 +488,7 @@ export function VisitPlanningSection({
                           style={styles.miniNeutralBtn}
                           onPress={() => {
                             setSubstituindoId(visita.id);
-                            setFiltroStatus('recomendacoes');
+                            setBuscaSubstituicao('');
                           }}
                         >
                           <Text style={styles.miniNeutralText}>Substituir</Text>
@@ -433,18 +498,6 @@ export function VisitPlanningSection({
                           onPress={() => onRemovePatientFromPlan?.(visita.id)}
                         >
                           <Text style={styles.miniWarnText}>Remover</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.miniOkBtn}
-                          onPress={() => onUpdateVisitStatus?.(visita.id, STATUS_VISITA.REALIZADA)}
-                        >
-                          <Text style={styles.miniOkText}>✓ Realizada</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.miniNeutralBtn}
-                          onPress={() => onAddVisitToRoute?.(visita)}
-                        >
-                          <Text style={styles.miniNeutralText}>+ Rota</Text>
                         </TouchableOpacity>
                       </View>
                     </View>
@@ -478,7 +531,7 @@ export function VisitPlanningSection({
                       onPress={() => onFocusVisit?.(rec)}
                     >
                       <Text style={styles.visitName} numberOfLines={1}>
-                        {rec.nome} {rec.idPaciente ? `(${rec.idPaciente})` : ''}
+                        {formatarNomePessoa(rec.nome) || rec.nome}
                       </Text>
                       <View style={[styles.statusBadge, rec.prioridade === 'alta' ? styles.prioAltaBadge : styles.prioNormBadge]}>
                         <Text style={[styles.statusBadgeText, rec.prioridade === 'alta' ? styles.prioAltaText : styles.prioNormText]}>
@@ -487,14 +540,19 @@ export function VisitPlanningSection({
                       </View>
                     </TouchableOpacity>
                     <Text style={styles.visitMeta}>
-                      {rec.enderecoDigital || 'Sem Plus Code'} · Última visita: {rec.ultimaVisitaPtBr} ({rec.rotuloTempo})
+                      {rec.identificacaoResumo || rec.enderecoDigital || 'Sem Plus Code'}
                     </Text>
-                    {!!rec.condicao && (
-                      <Text style={styles.visitReasons}>Condição: {rec.condicao}</Text>
-                    )}
-                    <Text style={styles.visitReasons}>
-                      {rec.rotuloProximidade} · Motivo: {rec.motivoResumo}
-                    </Text>
+                    <View style={styles.recommendInfoBox}>
+                      <Text style={styles.recommendField}>Prioridade: {rec.prioridadeLabel}.</Text>
+                      {!!rec.condicao && (
+                        <Text style={styles.recommendField}>Condição: {rec.condicao}.</Text>
+                      )}
+                      <Text style={styles.recommendField}>Última visita: {rec.ultimaVisitaResumo}.</Text>
+                      <Text style={styles.recommendField}>Proximidade: {rec.rotuloProximidade}.</Text>
+                    </View>
+                    <View style={styles.recommendReasonBox}>
+                      <Text style={styles.recommendReasonText}>Motivo: {rec.motivoResumo}</Text>
+                    </View>
                     <View style={styles.visitActions}>
                       {visitaSubstituindo ? (
                         <TouchableOpacity
@@ -502,6 +560,7 @@ export function VisitPlanningSection({
                           onPress={() => {
                             onReplacePatient?.(visitaSubstituindo.id, rec.id);
                             setSubstituindoId(null);
+                            setBuscaSubstituicao('');
                             setFiltroStatus('planejadas');
                           }}
                         >
@@ -801,10 +860,62 @@ const styles = StyleSheet.create({
     backgroundColor: '#fffbeb',
     borderRadius: 8,
     padding: 8,
-    gap: 4,
+    gap: 6,
+  },
+  replaceBannerHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
   replaceBannerText: { fontSize: 11.5, color: '#92400e', fontWeight: '600' },
   replaceCancelText: { fontSize: 11, color: '#b45309', fontWeight: '700' },
+  replaceSearchInput: {
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    borderRadius: 6,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    fontSize: 11.5,
+    color: COLORS.text,
+  },
+  replaceList: {
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 6,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 6,
+  },
+  replaceItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f3f4f6',
+  },
+  recommendInfoBox: {
+    gap: 2,
+  },
+  recommendField: {
+    fontSize: 11,
+    color: COLORS.text,
+    lineHeight: 15,
+  },
+  recommendReasonBox: {
+    backgroundColor: '#f0fdfa',
+    borderWidth: 1,
+    borderColor: '#ccfbf1',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  recommendReasonText: {
+    fontSize: 11,
+    color: '#0f766e',
+    lineHeight: 15,
+  },
   suggestionBanner: {
     borderWidth: 1,
     borderColor: '#c4b5fd',

@@ -76,6 +76,7 @@ import {
   calcularInsetMapaParaSheet,
 } from './src/components/bottomSheetLayout.js';
 import { VisitPlanningSection } from './src/components/VisitPlanningSection.js';
+import { VisitDetailModal } from './src/components/VisitDetailModal.js';
 import { ImportScheduleModal } from './src/components/ImportScheduleModal.js';
 import { obterLocalizacaoAtual } from './src/services/currentLocation.js';
 import { criarPeriodoPlanejamento } from './src/planejamento/modeloVisitas.js';
@@ -147,6 +148,7 @@ export default function App() {
   const [periodoPlanejamento, setPeriodoPlanejamento] = useState(PERIODOS_PLANEJAMENTO.LIVRE);
   const [capacidadeVisitas, setCapacidadeVisitas] = useState(null);
   const [visitFeedback, setVisitFeedback] = useState(null);
+  const [visitDetailId, setVisitDetailId] = useState(null);
   const [importPreviewModal, setImportPreviewModal] = useState({
     visible: false,
     arquivo: '',
@@ -1790,6 +1792,7 @@ export default function App() {
           nome: v.nome,
           latitude: v.latitude,
           longitude: v.longitude,
+          planejada: v.ordemPlanejamento != null || v.planejada === true,
           status: v.visitado ? STATUS_VISITA.REALIZADA : v.status,
         });
       }
@@ -1802,6 +1805,7 @@ export default function App() {
           nome: s.nome,
           latitude: s.latitude,
           longitude: s.longitude,
+          planejada: false,
           status: STATUS_VISITA.OPORTUNISTICA_SUGERIDA,
         });
       }
@@ -1983,6 +1987,7 @@ export default function App() {
     setPacientesTerritorio([]);
     setPlanoVisitas(null);
     setCapacidadeVisitas(null);
+    setVisitDetailId(null);
     setVisitFeedback({ status: 'ok', message: 'Planejamento local de visitas removido.' });
     await limparPlanejamentoMobile(campoServiceRef.current?.repositorio?.driver);
   };
@@ -1998,12 +2003,28 @@ export default function App() {
       ? `${pacientesTerritorio.length} paciente(s)`
       : '';
 
+  const visitDetailTarget = useMemo(() => {
+    if (!visitDetailId) return null;
+    return (
+      (planoVisitas?.visitas || []).find(
+        (v) => v.id === visitDetailId || v.pacienteId === visitDetailId || v.idPaciente === visitDetailId,
+      ) ||
+      (pacientesTerritorio || []).find(
+        (p) => p.id === visitDetailId || p.pacienteId === visitDetailId || p.idPaciente === visitDetailId,
+      ) ||
+      sugestoesProximas.find((s) => s.id === visitDetailId || s.pacienteId === visitDetailId) ||
+      null
+    );
+  }, [visitDetailId, planoVisitas, pacientesTerritorio, sugestoesProximas]);
+
   const handleVisitMarkerClick = (visitaId) => {
     const visita =
-      (planoVisitas?.visitas || []).find((v) => v.id === visitaId) ||
-      sugestoesProximas.find((s) => s.id === visitaId);
+      (planoVisitas?.visitas || []).find(
+        (v) => v.id === visitaId || v.pacienteId === visitaId || v.idPaciente === visitaId,
+      ) ||
+      sugestoesProximas.find((s) => s.id === visitaId || s.pacienteId === visitaId);
     if (!visita) return;
-    setSheetState(ESTADOS_SHEET.MID);
+    setVisitDetailId(visita.id || visita.pacienteId || visitaId);
     setStatus(`Visita selecionada: ${visita.nome}`, 'idle');
   };
 
@@ -2370,6 +2391,16 @@ export default function App() {
           preview={importPreviewModal.preview}
           onCancel={() => setImportPreviewModal({ visible: false, arquivo: '', preview: null })}
           onConfirm={handleConfirmImportPlanilha}
+        />
+
+        <VisitDetailModal
+          visible={Boolean(visitDetailTarget)}
+          visita={visitDetailTarget}
+          onClose={() => setVisitDetailId(null)}
+          onMarkStatus={async (id, novoStatus) => {
+            setVisitDetailId(null);
+            await handleUpdateVisitStatus(id, novoStatus);
+          }}
         />
 
         {/* Rodapé de Status Fixo */}

@@ -238,6 +238,7 @@ test('VisitPlanningSection e ImportScheduleModal renderizam capacidade, ordem ma
   nodes.find((n) => n.type === 'TouchableOpacity' && collectText(n).includes('Planejamento')).props.onPress();
   fr.reset();
   tree = VisitPlanningSection(props);
+  nodes = collectNodes(tree);
   const txt = collectText(tree);
   assert.match(txt, /Livre/);
   assert.match(txt, /Diário/);
@@ -251,8 +252,108 @@ test('VisitPlanningSection e ImportScheduleModal renderizam capacidade, ordem ma
   assert.match(txt, /Recomendações de apoio/);
   assert.match(txt, /Sugestão oportunística/);
   assert.match(txt, /José/);
-  assert.match(txt, /✓ Realizada/);
+  assert.match(txt, /Substituir/);
+  assert.match(txt, /Remover/);
+  assert.match(txt, /Prioridade: Média\./);
+  assert.match(txt, /Proximidade: .* de Maria\./);
+  assert.match(txt, /Motivo: /);
+  assert.doesNotMatch(txt, /próximo a \d+ planejado/i);
   assert.match(txt, /sem diagnósticos automáticos/i);
+
+  // Card da aba Planejamento deve expor EXCLUSIVAMENTE as 4 ações: ↑, ↓, Substituir e Remover
+  const cardPlanejado = nodes
+    .filter((n) => n.type === 'View' && collectText(n).includes('#1 · Maria') && collectText(n).includes('Remover'))
+    .at(-1);
+  assert.ok(cardPlanejado);
+  const acoesCardPlanejado = collectNodes(cardPlanejado)
+    .filter((n) => n.type === 'TouchableOpacity' && !collectText(n).includes('#1 · Maria'))
+    .map((n) => collectText(n).trim());
+  assert.deepEqual(acoesCardPlanejado, ['↑', '↓', 'Substituir', 'Remover']);
+
+  // Clicar em Substituir mantém a aba Planejamento e permite escolher paciente disponível da base territorial
+  let substituidos = [];
+  const propsSub = {
+    ...props,
+    onReplacePatient: (sai, entra) => substituidos.push({ sai, entra }),
+  };
+  const frSub = makeFakeReact();
+  const { VisitPlanningSection: VisitPlanningSectionSub } = loadComponent('../src/components/VisitPlanningSection.js', {
+    react: frSub.React,
+    'react-native': native,
+    '../theme/colors': { COLORS },
+    '../planejamento/modeloVisitas.js': modeloVisitas,
+    '../planejamento/planejamentoVisitas.js': planejamentoVisitas,
+  });
+  let treeSub = VisitPlanningSectionSub(propsSub);
+  collectNodes(treeSub)
+    .find((n) => n.type === 'TouchableOpacity' && collectText(n).includes('Planejamento'))
+    .props.onPress();
+  frSub.reset();
+  treeSub = VisitPlanningSectionSub(propsSub);
+  const btnSubstituir = collectNodes(treeSub).find(
+    (n) => n.type === 'TouchableOpacity' && collectText(n).trim() === 'Substituir',
+  );
+  btnSubstituir.props.onPress();
+  frSub.reset();
+  treeSub = VisitPlanningSectionSub(propsSub);
+  const txtSub = collectText(treeSub);
+  assert.match(txtSub, /Substituindo vaga #1: Maria/);
+  assert.match(txtSub, /#1 · Maria/); // permaneceu na aba Planejamento
+  const btnSelecionarSub = collectNodes(treeSub).find(
+    (n) => n.type === 'TouchableOpacity' && collectText(n).trim() === 'Selecionar',
+  );
+  assert.ok(btnSelecionarSub);
+  btnSelecionarSub.props.onPress();
+  assert.deepEqual(substituidos, [{ sai: 'v1', entra: 'v2' }]);
+
+  // Testa VisitDetailModal (registro de visita diretamente pelo mapa)
+  const frDetail = makeFakeReact();
+  const { VisitDetailModal } = loadComponent('../src/components/VisitDetailModal.js', {
+    react: frDetail.React,
+    'react-native': native,
+    '../theme/colors': { COLORS },
+    '../planejamento/modeloVisitas.js': modeloVisitas,
+    '../planejamento/planejamentoVisitas.js': planejamentoVisitas,
+  });
+  const acoesModal = [];
+  const detailTree = VisitDetailModal({
+    visible: true,
+    visita: {
+      id: 'v1',
+      idPaciente: 'PAC-1',
+      nome: 'BENEDITO AGRIPINO',
+      enderecoDigital: '588M7GP4+Q9',
+      prioridadeCronograma: 'alta',
+      condicao: 'Hipertensão',
+      ultimaVisitaEm: '2026-05-30',
+      ordemPlanejamento: 1,
+      planejada: true,
+      visitado: false,
+      status: 'planejada',
+    },
+    onClose: () => acoesModal.push('close'),
+    onMarkStatus: (id, status) => acoesModal.push({ id, status }),
+  });
+  const txtDetail = collectText(detailTree);
+  assert.match(txtDetail, /Benedito Agripino/);
+  assert.match(txtDetail, /PAC-1/);
+  assert.match(txtDetail, /588M7GP4\+Q9/);
+  assert.match(txtDetail, /Alta/);
+  assert.match(txtDetail, /Hipertensão/);
+  assert.match(txtDetail, /30\/05\/2026/);
+  assert.match(txtDetail, /Planejada \(ordem #1\)/);
+  assert.match(txtDetail, /Pendente \(visitado: NÃO\)/);
+  const detailNodes = collectNodes(detailTree);
+  detailNodes
+    .find((n) => n.type === 'TouchableOpacity' && collectText(n).includes('Visita realizada'))
+    .props.onPress();
+  detailNodes
+    .find((n) => n.type === 'TouchableOpacity' && collectText(n).includes('Visita não realizada'))
+    .props.onPress();
+  assert.deepEqual(acoesModal, [
+    { id: 'v1', status: 'realizada' },
+    { id: 'v1', status: 'nao_realizada' },
+  ]);
 
   // Testa exportação mobile completa e apenas não visitados
   const escritos = {};

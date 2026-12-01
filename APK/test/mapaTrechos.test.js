@@ -441,6 +441,23 @@ for (const engine of ['openlayers', 'canvas']) {
   });
 }
 
+test('Canvas: marcador não planejado da base territorial (planejada: false) também é clicável e emite VISIT_CLICK', () => {
+  const a = ambiente('canvas');
+  a.send({
+    type: 'SET_VISITS',
+    visits: [
+      { id: 'v-base', nome: 'Base', latitude: -23.7, longitude: -46.5, status: 'planejada', planejada: false },
+    ],
+  });
+  assert.ok(a.fills.some((f) => f.color === '#64748b'));
+  a.send({ type: 'CENTER_POINT', lon: -46.5, lat: -23.7 });
+  a.events.pointerdown({ clientX: 200, clientY: 150 });
+  a.events.pointerup({ clientX: 200, clientY: 150 });
+  const msg = a.messages.at(-1);
+  assert.equal(msg.type, 'VISIT_CLICK');
+  assert.equal(msg.visitaId, 'v-base');
+});
+
 test('Canvas: SET_VIEWPORT_INSETS desloca centralização para cima do painel inferior', () => {
   const a = ambiente('canvas');
   a.send({ type: 'SET_VIEWPORT_INSETS', bottomInsetPx: 120 });

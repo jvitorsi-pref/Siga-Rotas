@@ -181,11 +181,12 @@ export const MAP_HTML = `<!DOCTYPE html>
       return false;
     });
   }
-  function metaVisualVisita(status) {
-    if (status === 'oportunistica_sugerida') return { fill: '#7c3aed', glyph: '+' };
-    if (status === 'realizada') return { fill: '#15803d', glyph: '✓' };
-    if (status === 'nao_realizada') return { fill: '#dc2626', glyph: '✕' };
-    return { fill: '#0f766e', glyph: 'P' };
+  function metaVisualVisita(status, planejada) {
+    if (status === 'oportunistica_sugerida') return { fill: '#7c3aed', glyph: '+', base: false };
+    if (status === 'realizada') return { fill: '#15803d', glyph: '✓', base: false };
+    if (status === 'nao_realizada') return { fill: '#dc2626', glyph: '✕', base: false };
+    if (planejada === false) return { fill: '#64748b', glyph: '•', base: true };
+    return { fill: '#0f766e', glyph: 'P', base: false };
   }
   function calcularPaddingFit(base) {
     var extraBottom = Math.max(0, Number(state.bottomInsetPx) || 0);
@@ -552,25 +553,27 @@ export const MAP_HTML = `<!DOCTYPE html>
       source: visitSource,
       zIndex: 24,
       style: function (feature) {
-        var meta = metaVisualVisita(feature.get('status'));
+        var meta = metaVisualVisita(feature.get('status'), feature.get('planejada'));
+        var vr = meta.base ? 8 : 12;
         var shape = ol.style && typeof ol.style.RegularShape === 'function'
           ? new ol.style.RegularShape({
               points: 4,
-              radius: 12,
+              radius: vr,
               angle: 0,
               fill: new ol.style.Fill({ color: meta.fill }),
-              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: meta.base ? 1.6 : 2.2 })
             })
           : new ol.style.Circle({
-              radius: 10,
+              radius: meta.base ? 7 : 10,
               fill: new ol.style.Fill({ color: meta.fill }),
-              stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 })
+              stroke: new ol.style.Stroke({ color: '#ffffff', width: meta.base ? 1.6 : 2.2 })
             });
         return new ol.style.Style({
+          zIndex: meta.base ? 1 : 3,
           image: shape,
           text: new ol.style.Text({
             text: meta.glyph,
-            font: 'bold 11px sans-serif',
+            font: meta.base ? 'bold 10px sans-serif' : 'bold 11px sans-serif',
             fill: new ol.style.Fill({ color: '#ffffff' })
           })
         });
@@ -835,6 +838,7 @@ export const MAP_HTML = `<!DOCTYPE html>
             geometry: new ol.geom.Point(ol.proj.fromLonLat([vs.longitude, vs.latitude])),
             visitaId: vs.id,
             status: vs.status || 'planejada',
+            planejada: vs.planejada !== false,
             nome: vs.nome || ''
           }));
         }
@@ -1100,28 +1104,31 @@ export const MAP_HTML = `<!DOCTYPE html>
       ctx.fillText(mk.rotulo || '', pt[0], pt[1]);
     }
     if (state.visits && state.visits.length) {
-      for (var vi = 0; vi < state.visits.length; vi++) {
-        var vs = state.visits[vi];
-        if (!vs || vs.latitude == null || vs.longitude == null) continue;
-        var vp = lonLatToXY(vs.longitude, vs.latitude);
-        var vMeta = metaVisualVisita(vs.status);
-        var vr = 10 * dpr;
-        ctx.beginPath();
-        ctx.moveTo(vp[0], vp[1] - vr);
-        ctx.lineTo(vp[0] + vr, vp[1]);
-        ctx.lineTo(vp[0], vp[1] + vr);
-        ctx.lineTo(vp[0] - vr, vp[1]);
-        ctx.lineTo(vp[0], vp[1] - vr);
-        ctx.fillStyle = vMeta.fill;
-        ctx.fill();
-        ctx.lineWidth = 2 * dpr;
-        ctx.strokeStyle = '#ffffff';
-        ctx.stroke();
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold ' + Math.round(10 * dpr) + 'px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(vMeta.glyph, vp[0], vp[1]);
+      for (var passBase = 0; passBase < 2; passBase++) {
+        for (var vi = 0; vi < state.visits.length; vi++) {
+          var vs = state.visits[vi];
+          if (!vs || vs.latitude == null || vs.longitude == null) continue;
+          var vMeta = metaVisualVisita(vs.status, vs.planejada);
+          if ((passBase === 0 && !vMeta.base) || (passBase === 1 && vMeta.base)) continue;
+          var vp = lonLatToXY(vs.longitude, vs.latitude);
+          var vr = (vMeta.base ? 7 : 10) * dpr;
+          ctx.beginPath();
+          ctx.moveTo(vp[0], vp[1] - vr);
+          ctx.lineTo(vp[0] + vr, vp[1]);
+          ctx.lineTo(vp[0], vp[1] + vr);
+          ctx.lineTo(vp[0] - vr, vp[1]);
+          ctx.lineTo(vp[0], vp[1] - vr);
+          ctx.fillStyle = vMeta.fill;
+          ctx.fill();
+          ctx.lineWidth = (vMeta.base ? 1.5 : 2) * dpr;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold ' + Math.round((vMeta.base ? 9 : 10) * dpr) + 'px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(vMeta.glyph, vp[0], vp[1]);
+        }
       }
     }
     if (state.position) {

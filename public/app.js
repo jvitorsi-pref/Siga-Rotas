@@ -75,6 +75,8 @@ import {
   adicionarPacienteAoPlanejamento,
   atualizarStatusVisita,
   definirCapacidadePlanejamento,
+  descreverDetalhesVisita,
+  formatarNomePessoa,
   obterVisitasPlanejadasOrdenadas,
   pesquisarPacientesPlanejamento,
   planejarVisitasPeriodo,
@@ -177,7 +179,9 @@ import {
     capacidadeVisitas: null,
     filtroStatusVisitas: 'planejadas',
     buscaVisitas: '',
+    buscaSubstituicao: '',
     substituindoVisitaId: null,
+    visitaDetalheId: null,
     previewImportacaoPlanilha: null,
     rotasDisponiveis: [],
     rotaSelecionadaId: null,
@@ -279,6 +283,13 @@ import {
     visitImportFechar: $('#visit-import-fechar'),
     visitImportCancelar: $('#visit-import-cancelar'),
     visitImportConfirmar: $('#visit-import-confirmar'),
+    visitDetailModal: $('#visit-detail-modal'),
+    visitDetailTitulo: $('#visit-detail-titulo'),
+    visitDetailSubtitulo: $('#visit-detail-subtitulo'),
+    visitDetailInfo: $('#visit-detail-info'),
+    visitDetailFechar: $('#visit-detail-fechar'),
+    visitDetailRealizada: $('#visit-detail-realizada'),
+    visitDetailNaoRealizada: $('#visit-detail-nao-realizada'),
     routeAlternatives: $('#route-alternatives'),
     routeOccurrences: $('#route-occurrences'),
     occModal: $('#occ-modal'),
@@ -813,40 +824,49 @@ import {
     zIndex: 24,
     style: (feature) => {
       const st = feature.get('status');
-      const fill =
-        st === STATUS_VISITA.OPORTUNISTICA_SUGERIDA
+      const ehBaseNaoPlanejada =
+        feature.get('planejada') === false &&
+        st !== STATUS_VISITA.REALIZADA &&
+        st !== STATUS_VISITA.NAO_REALIZADA &&
+        st !== STATUS_VISITA.OPORTUNISTICA_SUGERIDA;
+      const fill = ehBaseNaoPlanejada
+        ? '#64748b'
+        : st === STATUS_VISITA.OPORTUNISTICA_SUGERIDA
           ? '#7c3aed'
           : st === STATUS_VISITA.REALIZADA
             ? '#15803d'
             : st === STATUS_VISITA.NAO_REALIZADA
               ? '#dc2626'
               : '#0f766e';
-      const glyph =
-        st === STATUS_VISITA.OPORTUNISTICA_SUGERIDA
+      const glyph = ehBaseNaoPlanejada
+        ? '•'
+        : st === STATUS_VISITA.OPORTUNISTICA_SUGERIDA
           ? '+'
           : st === STATUS_VISITA.REALIZADA
             ? '✓'
             : st === STATUS_VISITA.NAO_REALIZADA
               ? '✕'
               : 'P';
+      const radius = ehBaseNaoPlanejada ? 8 : 12;
       const shape = typeof ol.style.RegularShape === 'function'
         ? new ol.style.RegularShape({
             points: 4,
-            radius: 12,
+            radius,
             angle: 0,
             fill: new ol.style.Fill({ color: fill }),
-            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 }),
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: ehBaseNaoPlanejada ? 1.6 : 2.2 }),
           })
         : new ol.style.Circle({
-            radius: 10,
+            radius: ehBaseNaoPlanejada ? 7 : 10,
             fill: new ol.style.Fill({ color: fill }),
-            stroke: new ol.style.Stroke({ color: '#ffffff', width: 2.2 }),
+            stroke: new ol.style.Stroke({ color: '#ffffff', width: ehBaseNaoPlanejada ? 1.6 : 2.2 }),
           });
       return new ol.style.Style({
+        zIndex: ehBaseNaoPlanejada ? 1 : 3,
         image: shape,
         text: new ol.style.Text({
           text: glyph,
-          font: 'bold 11px sans-serif',
+          font: ehBaseNaoPlanejada ? 'bold 10px sans-serif' : 'bold 11px sans-serif',
           fill: new ol.style.Fill({ color: '#ffffff' }),
         }),
       });
@@ -1375,17 +1395,14 @@ import {
   map.on('click', (evt) => {
     if (state.picking || state.pickingOccurrence || state.pickingRouteObs) return;
 
-    // 0. Visita planejada / sugerida no mapa
+    // 0. Visita / paciente no mapa (planejado, recomendado/base ou sugerido)
     const visitFeat = map.forEachFeatureAtPixel(
       evt.pixel,
       (f) => f,
-      { layerFilter: (l) => l === visitLayer, hitTolerance: 8 },
+      { layerFilter: (l) => l === visitLayer, hitTolerance: 10 },
     );
     if (visitFeat && visitFeat.get('visitaId')) {
-      const box = document.getElementById('visit-box');
-      if (box) box.open = true;
-      if (ehViewportMovel()) setSheetState('mid');
-      setStatus(`Visita selecionada: ${visitFeat.get('nome') || visitFeat.get('visitaId')}.`, 'idle');
+      abrirModalDetalheVisitaWeb(visitFeat.get('visitaId'));
       return;
     }
 
@@ -1455,8 +1472,11 @@ import {
 
   map.on('pointermove', (evt) => {
     if (!state.picking && !state.pickingOccurrence && !state.pickingRouteObs) {
-      let clicavel = false;
-      if (state.mostrarOcorrenciasMapa) {
+      let clicavel = map.hasFeatureAtPixel(evt.pixel, {
+        layerFilter: (l) => l === visitLayer,
+        hitTolerance: 10,
+      });
+      if (!clicavel && state.mostrarOcorrenciasMapa) {
         clicavel = map.hasFeatureAtPixel(evt.pixel, {
           layerFilter: (l) => l === occClusterLayer,
           hitTolerance: 6,
@@ -4334,6 +4354,7 @@ import {
       if (v?.latitude != null && v?.longitude != null) {
         mapa.set(v.pacienteId || v.id, {
           ...v,
+          planejada: v.ordemPlanejamento != null || v.planejada === true,
           status: v.visitado ? STATUS_VISITA.REALIZADA : v.status,
         });
       }
@@ -4341,7 +4362,11 @@ import {
     for (const s of sugestoes || []) {
       const key = s.pacienteId || s.id;
       if (!mapa.has(key) && s.latitude != null && s.longitude != null) {
-        mapa.set(key, { ...s, status: STATUS_VISITA.OPORTUNISTICA_SUGERIDA });
+        mapa.set(key, {
+          ...s,
+          planejada: false,
+          status: STATUS_VISITA.OPORTUNISTICA_SUGERIDA,
+        });
       }
     }
     const lista = [...mapa.values()];
@@ -4352,10 +4377,68 @@ import {
           geometry: new ol.geom.Point(ol.proj.fromLonLat([v.longitude, v.latitude])),
           visitaId: v.id,
           status: v.status,
-          nome: v.nome,
+          planejada: v.planejada === true,
+          nome: formatarNomePessoa(v.nome) || v.nome,
         }),
       );
     }
+  }
+
+  function localizarVisitaPorIdWeb(identificador) {
+    if (!identificador) return null;
+    const listaPlano = Array.isArray(state.planoVisitas?.visitas) ? state.planoVisitas.visitas : [];
+    const emPlano = listaPlano.find(
+      (v) => v.id === identificador || v.pacienteId === identificador || v.idPaciente === identificador,
+    );
+    if (emPlano) return emPlano;
+    const emTerritorio = (state.pacientesTerritorio || []).find(
+      (p) => p.id === identificador || p.pacienteId === identificador || p.idPaciente === identificador,
+    );
+    if (emTerritorio) return emTerritorio;
+    return (
+      calcularSugestoesVisitasWeb().find(
+        (s) => s.id === identificador || s.pacienteId === identificador || s.idPaciente === identificador,
+      ) || null
+    );
+  }
+
+  function fecharModalDetalheVisitaWeb() {
+    state.visitaDetalheId = null;
+    if (els.visitDetailModal) els.visitDetailModal.hidden = true;
+  }
+
+  function abrirModalDetalheVisitaWeb(identificador) {
+    const visita = localizarVisitaPorIdWeb(identificador);
+    if (!visita || !els.visitDetailModal) return;
+    const detalhe = descreverDetalhesVisita(visita);
+    if (!detalhe) return;
+    state.visitaDetalheId = visita.id || visita.pacienteId || identificador;
+
+    if (els.visitDetailTitulo) els.visitDetailTitulo.textContent = detalhe.nome;
+    if (els.visitDetailSubtitulo) {
+      els.visitDetailSubtitulo.textContent =
+        detalhe.idPacienteTexto !== 'Não informado'
+          ? `ID ${detalhe.idPacienteTexto}`
+          : 'Base territorial';
+    }
+    if (els.visitDetailInfo) {
+      const linhas = [
+        ['ID', detalhe.idPacienteTexto],
+        ['Endereço digital (Plus Code)', detalhe.enderecoDigitalTexto],
+        ['Prioridade', detalhe.prioridadeTexto],
+        ...(detalhe.condicaoTexto ? [['Condição', detalhe.condicaoTexto]] : []),
+        ['Última visita', detalhe.ultimaVisitaTexto],
+        ['Situação no planejamento', detalhe.situacaoPlanejamentoTexto],
+        ['Status da visita atual', detalhe.statusVisitaTexto],
+      ];
+      els.visitDetailInfo.innerHTML = linhas
+        .map(
+          ([k, val]) =>
+            `<div class="visit-detail-row"><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(val)}</dd></div>`,
+        )
+        .join('');
+    }
+    els.visitDetailModal.hidden = false;
   }
 
   function incluirVisitasNoTrajetoWeb(visitas) {
@@ -4443,14 +4526,47 @@ import {
     const substituindoObj = state.substituindoVisitaId
       ? planejadasPendentes.find((v) => v.id === state.substituindoVisitaId) || null
       : null;
+    if (!substituindoObj) {
+      state.substituindoVisitaId = null;
+      state.buscaSubstituicao = '';
+    }
     if (els.visitReplaceBanner) {
       if (substituindoObj) {
         els.visitReplaceBanner.hidden = false;
-        els.visitReplaceBanner.innerHTML =
-          `<span>Substituindo vaga <b>#${substituindoObj.ordemPlanejamento ?? ''} (${escapeHtml(substituindoObj.nome)})</b>. Selecione abaixo ou na busca quem entra no lugar.</span>` +
-          '<button type="button" class="mini" id="visit-replace-cancel">Cancelar</button>';
+        const disponiveisSubst = pesquisarPacientesPlanejamento(
+          state.planoVisitas,
+          state.buscaSubstituicao || '',
+          { filtro: 'disponiveis', limite: 20 },
+        );
+        const listaHtml = disponiveisSubst.length
+          ? disponiveisSubst
+              .map(
+                (item) =>
+                  '<div class="visit-replace-picker__item">' +
+                  `<div><b>${escapeHtml(formatarNomePessoa(item.nome))}</b>` +
+                  (item.idPaciente ? ` <small>(ID ${escapeHtml(item.idPaciente)})</small>` : '') +
+                  `<br /><small>${escapeHtml(item.enderecoDigital || 'Sem Plus Code')} · ${escapeHtml(item.prioridadeLabel)}</small></div>` +
+                  `<button type="button" class="mini mini--accent" data-visit-replace-target="${escapeHtml(item.id)}">Selecionar</button>` +
+                  '</div>',
+              )
+              .join('')
+          : '<div class="campo-vazio">Nenhum paciente disponível na base territorial para este filtro.</div>';
+        if (els.visitReplaceBanner.dataset.replaceTargetId !== String(substituindoObj.id)) {
+          els.visitReplaceBanner.dataset.replaceTargetId = String(substituindoObj.id);
+          els.visitReplaceBanner.innerHTML =
+            '<div class="visit-replace-banner__head">' +
+            `<span>Substituindo vaga <b>#${substituindoObj.ordemPlanejamento ?? ''} (${escapeHtml(formatarNomePessoa(substituindoObj.nome))})</b></span>` +
+            '<button type="button" class="mini" id="visit-replace-cancel">Cancelar</button>' +
+            '</div>' +
+            `<input type="search" class="visit-replace-picker__input" id="visit-replace-search" placeholder="Filtrar paciente disponível da base territorial..." value="${escapeHtml(state.buscaSubstituicao || '')}" />` +
+            `<div class="visit-replace-picker__list" id="visit-replace-picker-list">${listaHtml}</div>`;
+        } else {
+          const listEl = els.visitReplaceBanner.querySelector('#visit-replace-picker-list');
+          if (listEl) listEl.innerHTML = listaHtml;
+        }
       } else {
         els.visitReplaceBanner.hidden = true;
+        delete els.visitReplaceBanner.dataset.replaceTargetId;
         els.visitReplaceBanner.innerHTML = '';
       }
     }
@@ -4473,9 +4589,10 @@ import {
                 : item.ordemPlanejamento != null
                   ? `Plano #${item.ordemPlanejamento}`
                   : item.rotuloTempo;
-              const btnPlano = substituindoObj && !item.visitado && item.id !== substituindoObj.id
+              const elegivelPlano = !item.visitado && item.ordemPlanejamento == null && !item.planejado;
+              const btnPlano = substituindoObj && elegivelPlano && item.id !== substituindoObj.id
                 ? `<button type="button" class="mini mini--accent" data-visit-replace-target="${escapeHtml(item.id)}">⇄ Substituir</button>`
-                : !item.visitado && item.ordemPlanejamento == null
+                : elegivelPlano
                   ? `<button type="button" class="mini" data-visit-plan-add="${escapeHtml(item.id)}">+ Planejar</button>`
                   : '';
               return (
@@ -4580,7 +4697,7 @@ import {
                 '<button type="button" class="visit-card__name" data-visit-focus="' +
                 escapeHtml(v.id) +
                 '">' +
-                escapeHtml(ordemPrefix + v.nome) +
+                escapeHtml(ordemPrefix + (formatarNomePessoa(v.nome) || v.nome)) +
                 '</button>' +
                 '<span class="campo-badge" style="color:' +
                 meta.cor +
@@ -4602,23 +4719,20 @@ import {
                   : '') +
                 '<div class="visit-card__actions">' +
                 (isPlanejada
-                  ? `<button type="button" class="mini" data-visit-move="up"${idx === 0 ? ' disabled' : ''}>↑</button>` +
-                    `<button type="button" class="mini" data-visit-move="down"${idx === listaExibida.length - 1 ? ' disabled' : ''}>↓</button>` +
+                  ? `<button type="button" class="mini" data-visit-move="up" aria-label="Mover para cima"${idx === 0 ? ' disabled' : ''}>↑</button>` +
+                    `<button type="button" class="mini" data-visit-move="down" aria-label="Mover para baixo"${idx === listaExibida.length - 1 ? ' disabled' : ''}>↓</button>` +
                     '<button type="button" class="mini" data-visit-replace-start="1">Substituir</button>' +
                     '<button type="button" class="mini" data-visit-plan-remove="1">Remover</button>'
-                  : '') +
-                (!v.visitado && v.ordemPlanejamento == null && !isPlanejada
-                  ? `<button type="button" class="mini" data-visit-plan-add="${escapeHtml(v.id)}">+ Planejar</button>`
-                  : '') +
-                (!v.visitado
-                  ? '<button type="button" class="mini" data-visit-status="realizada">✓ Realizada</button>'
-                  : '<button type="button" class="mini" data-visit-status="planejada">Reabrir</button>') +
-                (v.status !== STATUS_VISITA.NAO_REALIZADA && !v.visitado
-                  ? '<button type="button" class="mini" data-visit-status="nao_realizada">✕ Não realizada</button>'
-                  : '') +
-                '<button type="button" class="mini" data-visit-add-route="' +
-                escapeHtml(v.id) +
-                '">+ Rota</button>' +
+                  : (!v.visitado && v.ordemPlanejamento == null
+                      ? `<button type="button" class="mini" data-visit-plan-add="${escapeHtml(v.id)}">+ Planejar</button>`
+                      : '') +
+                    (!v.visitado
+                      ? '<button type="button" class="mini" data-visit-status="realizada">✓ Realizada</button>'
+                      : '<button type="button" class="mini" data-visit-status="planejada">Reabrir</button>') +
+                    (v.status !== STATUS_VISITA.NAO_REALIZADA && !v.visitado
+                      ? '<button type="button" class="mini" data-visit-status="nao_realizada">✕ Não realizada</button>'
+                      : '') +
+                    `<button type="button" class="mini" data-visit-add-route="${escapeHtml(v.id)}">+ Rota</button>`) +
                 '</div></div>'
               );
             })
@@ -4659,16 +4773,18 @@ import {
                     `<span class="campo-badge">${escapeHtml(rec.prioridadeLabel)}</span>` +
                     '</div>' +
                     '<div class="visit-card__meta">' +
-                    (rec.idPaciente ? `ID ${escapeHtml(rec.idPaciente)} · ` : '') +
-                    escapeHtml(rec.enderecoDigital || 'Sem Plus Code') +
-                    ' · Última: ' +
-                    escapeHtml(`${rec.ultimaVisitaPtBr} (${rec.rotuloTempo})`) +
+                    escapeHtml(rec.identificacaoResumo || rec.enderecoDigital || 'Sem Plus Code') +
                     '</div>' +
+                    '<div class="visit-recommend-info">' +
+                    `<div><strong>Prioridade:</strong> ${escapeHtml(rec.prioridadeLabel)}.</div>` +
                     (rec.condicao
-                      ? '<div class="visit-card__reasons">Condição: ' + escapeHtml(rec.condicao) + '</div>'
+                      ? `<div><strong>Condição:</strong> ${escapeHtml(rec.condicao)}.</div>`
                       : '') +
-                    '<div class="visit-card__reasons">' +
-                    escapeHtml(`${rec.rotuloProximidade} · Motivo: ${rec.motivoResumo}`) +
+                    `<div><strong>Última visita:</strong> ${escapeHtml(rec.ultimaVisitaResumo)}.</div>` +
+                    `<div><strong>Proximidade:</strong> ${escapeHtml(rec.rotuloProximidade)}.</div>` +
+                    '</div>' +
+                    '<div class="visit-recommend-reason">' +
+                    `<strong>Motivo:</strong> ${escapeHtml(rec.motivoResumo)}` +
                     '</div>' +
                     '<div class="visit-card__actions">' +
                     acaoPrincipal +
@@ -4874,13 +4990,68 @@ import {
   }
 
   if (els.visitReplaceBanner) {
-    els.visitReplaceBanner.addEventListener('click', (ev) => {
-      if (ev.target.closest('#visit-replace-cancel')) {
-        state.substituindoVisitaId = null;
+    els.visitReplaceBanner.addEventListener('input', (ev) => {
+      if (ev.target && ev.target.id === 'visit-replace-search') {
+        state.buscaSubstituicao = ev.target.value || '';
         renderizarPlanejamentoVisitasWeb();
       }
     });
+    els.visitReplaceBanner.addEventListener('click', async (ev) => {
+      if (ev.target.closest('#visit-replace-cancel')) {
+        state.substituindoVisitaId = null;
+        state.buscaSubstituicao = '';
+        renderizarPlanejamentoVisitasWeb();
+        return;
+      }
+      const pickBtn = ev.target.closest('[data-visit-replace-target]');
+      if (pickBtn && state.planoVisitas && state.substituindoVisitaId) {
+        const entrandoId = pickBtn.dataset.visitReplaceTarget;
+        const saindoId = state.substituindoVisitaId;
+        state.substituindoVisitaId = null;
+        state.buscaSubstituicao = '';
+        await aplicarMudancaPlanoWeb(
+          substituirPacienteNoPlanejamento(state.planoVisitas, saindoId, entrandoId),
+          'Substituição aplicada preservando a vaga na ordem.',
+        );
+      }
+    });
   }
+
+  if (els.visitDetailFechar) {
+    els.visitDetailFechar.addEventListener('click', fecharModalDetalheVisitaWeb);
+  }
+  if (els.visitDetailModal) {
+    els.visitDetailModal.addEventListener('click', (ev) => {
+      if (ev.target === els.visitDetailModal) fecharModalDetalheVisitaWeb();
+    });
+  }
+  if (els.visitDetailRealizada) {
+    els.visitDetailRealizada.addEventListener('click', async () => {
+      if (!state.planoVisitas || !state.visitaDetalheId) return;
+      const alvoId = state.visitaDetalheId;
+      fecharModalDetalheVisitaWeb();
+      await aplicarMudancaPlanoWeb(
+        atualizarStatusVisita(state.planoVisitas, alvoId, STATUS_VISITA.REALIZADA),
+        'Visita marcada como realizada (visitado=SIM e última visita atualizada).',
+      );
+    });
+  }
+  if (els.visitDetailNaoRealizada) {
+    els.visitDetailNaoRealizada.addEventListener('click', async () => {
+      if (!state.planoVisitas || !state.visitaDetalheId) return;
+      const alvoId = state.visitaDetalheId;
+      fecharModalDetalheVisitaWeb();
+      await aplicarMudancaPlanoWeb(
+        atualizarStatusVisita(state.planoVisitas, alvoId, STATUS_VISITA.NAO_REALIZADA),
+        'Visita marcada como não realizada (data anterior preservada e paciente mantido pendente).',
+      );
+    });
+  }
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && els.visitDetailModal && !els.visitDetailModal.hidden) {
+      fecharModalDetalheVisitaWeb();
+    }
+  });
 
   if (els.visitSearchResults) {
     els.visitSearchResults.addEventListener('click', async (ev) => {
@@ -5047,7 +5218,7 @@ import {
       }
       if (ev.target.closest('[data-visit-replace-start]')) {
         state.substituindoVisitaId = id;
-        state.filtroStatusVisitas = 'recomendacoes';
+        state.buscaSubstituicao = '';
         renderizarPlanejamentoVisitasWeb();
         return;
       }
@@ -5087,7 +5258,9 @@ import {
       state.planoVisitas = null;
       state.capacidadeVisitas = null;
       state.substituindoVisitaId = null;
+      state.buscaSubstituicao = '';
       state.buscaVisitas = '';
+      fecharModalDetalheVisitaWeb();
       if (els.visitCapacityInput) els.visitCapacityInput.value = '';
       if (els.visitSearchInput) els.visitSearchInput.value = '';
       renderizarPlanejamentoVisitasWeb();

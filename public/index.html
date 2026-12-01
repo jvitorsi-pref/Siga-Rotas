@@ -614,6 +614,30 @@
       </div>
     </div>
 
+    <!-- Modal de registro/detalhes de visita ao clicar no marcador do mapa -->
+    <div class="occ-modal" id="visit-detail-modal" role="dialog" aria-modal="true" aria-labelledby="visit-detail-titulo" hidden>
+      <div class="occ-modal__card visit-detail-card">
+        <div class="occ-modal__head">
+          <div>
+            <strong id="visit-detail-titulo">Paciente</strong>
+            <div class="occ-seg-box__meta" id="visit-detail-subtitulo"></div>
+          </div>
+          <button type="button" class="occ-modal__close" id="visit-detail-fechar" aria-label="Fechar">&#10005;</button>
+        </div>
+        <div class="occ-form">
+          <dl class="visit-detail-grid" id="visit-detail-info"></dl>
+          <div class="visit-detail-actions">
+            <button type="button" class="btn visit-action-btn visit-action-btn--ok" id="visit-detail-realizada">
+              &#10003; Visita realizada
+            </button>
+            <button type="button" class="btn visit-action-btn visit-action-btn--warn" id="visit-detail-nao-realizada">
+              &#10005; Visita não realizada
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Modal de confirmação para exclusões locais e limpeza de dados locais -->
     <div class="occ-modal" id="campo-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="campo-confirm-titulo" hidden>
       <div class="occ-modal__card">
