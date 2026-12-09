@@ -102,10 +102,15 @@ APK/
 ## 3. Como Emular no Android e Gerar o APK
 
 ### Pré-requisitos
-- **Node.js ≥ 20** instalado e no `PATH`
-- **Android Studio** (com Android SDK + um dispositivo virtual **AVD** criado) para emulação local, **ou** o aplicativo **Expo Go** instalado em um celular Android físico.
+
+- **Node.js ≥ 20** instalado e no `PATH`;
+- **JDK 17** (incluindo `javac` e `keytool`);
+- **Android SDK** instalado (pelo Android Studio ou pelas ferramentas de linha de comando);
+- Dependências do projeto instaladas com `npm install`;
+- Para emular, um dispositivo virtual **AVD** criado no Android Studio ou um celular Android conectado com depuração USB.
 
 ### Opção A — Rodar direto no Emulador Android (ou celular físico)
+
 ```bash
 cd APK
 npm install
@@ -115,7 +120,9 @@ npm run android:go
 ```
 
 ### Opção B — Compilar e instalar o APK nativo localmente (Gradle / Android Studio)
+
 Com o Android SDK (`ANDROID_HOME`) e JDK 17 configurados:
+
 ```bash
 cd APK
 npm install
@@ -123,22 +130,127 @@ npm install
 # Compila e instala no emulador conectado:
 npm run android
 
-# Ou gera o arquivo .apk diretamente pelo wrapper (Windows, Linux e macOS):
+# Ou gera o APK diretamente pelo wrapper:
 npm run apk:release      # release
 npm run apk:debug        # debug
 ```
 
 O wrapper `scripts/gradle.mjs` escolhe `gradlew` ou `gradlew.bat`, repassa os
 argumentos e informa quando falta JDK/SDK. `SIGA_GRADLE_DRY=1` só imprime o
-comando. O diretório `android/` já está versionado: se você o apagar, rode
-`npx expo prebuild --platform android` para recriá-lo (inclui o
-`android/app/debug.keystore`, que **não** é versionado por ser chave).
+comando.
+
+O diretório `android/` já está versionado. Se você o apagar, recrie-o com:
+
+```bash
+npx expo prebuild --platform android
+```
+
+O `prebuild` recria o projeto nativo, mas **não conte com ele para gerar o
+`android/app/debug.keystore`**. Se o arquivo não existir, gere-o manualmente
+conforme a seção de configuração do Windows abaixo.
+
+### Configuração e build no Windows (CMD)
+
+Os comandos abaixo foram usados no Windows com JDK 17 e Android SDK instalados
+nos caminhos padrão deste ambiente. Se o JDK estiver em outro local, ajuste
+o valor de `JAVA_HOME`.
+
+Execute na mesma janela do **Prompt de Comando (CMD)**:
+
+```cmd
+set JAVA_HOME=%USERPROFILE%\.jdks\ms-17.0.21.0.2
+set PATH=%JAVA_HOME%\bin;%PATH%
+
+set ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk
+set ANDROID_SDK_ROOT=%ANDROID_HOME%
+set PATH=%JAVA_HOME%\bin;%ANDROID_HOME%\platform-tools;%PATH%
+```
+
+Essas variáveis valem somente para a janela atual do CMD. Para conferir as
+configurações:
+
+```cmd
+java -version
+javac -version
+echo %JAVA_HOME%
+echo %ANDROID_HOME%
+```
+
+O `java` e o `javac` devem apontar para o JDK 17. O Android SDK deve apontar
+para a pasta `Sdk` instalada no computador.
+
+Crie ou confira o arquivo `APK/android/local.properties` com o caminho do SDK.
+Exemplo:
+
+```properties
+sdk.dir=C:/Users/SEU_USUARIO/AppData/Local/Android/Sdk
+```
+
+Substitua `SEU_USUARIO` pelo nome da pasta do usuário do Windows. Use barras
+normais (`/`) no caminho.
+
+#### Gerar o keystore de debug (somente se estiver faltando)
+
+O build local atual utiliza a configuração de assinatura `debug`. Se o arquivo
+`APK/android/app/debug.keystore` não existir, abra o CMD nessa pasta:
+
+```cmd
+cd APK\android\app
+
+keytool -genkeypair -v -storetype JKS -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+```
+
+O comando cria `debug.keystore` dentro de `android/app`. O aviso do `keytool`
+informando que JKS é um formato proprietário e que PKCS12 é recomendado não
+significa que a geração falhou.
+
+**Atenção:** essa chave e as credenciais padrão são destinadas a builds locais
+de teste. Não as utilize para publicar o aplicativo e não versione o arquivo
+`debug.keystore`.
+
+#### Gerar o APK
+
+Depois de configurar o ambiente e garantir que o keystore exista:
+
+```cmd
+cd APK\android
+gradlew.bat assembleRelease
+```
+
+Para gerar uma versão de depuração, use:
+
+```cmd
+gradlew.bat assembleDebug
+```
+
+O APK de release será gerado em:
+
+```text
+APK/android/app/build/outputs/apk/release/app-release.apk
+```
+
+O APK de debug será gerado em:
+
+```text
+APK/android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+A compilação terminou corretamente quando o Gradle apresentar `BUILD SUCCESSFUL`.
+Para instalar o APK de release em um aparelho/emulador conectado via ADB:
+
+```cmd
+adb install -r app\build\outputs\apk\release\app-release.apk
+```
+
+Execute esse comando a partir da pasta `APK/android`. O parâmetro `-r`
+reinstala o aplicativo mantendo os dados locais quando possível.
 
 ### Assinatura de distribuição
 
-O release usa a chave de **debug** enquanto não existir um keystore próprio —
-serve para testes, **não para publicar**. Para assinar de verdade, crie o
-keystore uma única vez e um `android/keystore.properties` (ambos fora do Git):
+O keystore `debug.keystore` descrito acima serve para testes locais, não para
+publicação. Para distribuir o aplicativo oficialmente, crie uma chave de
+release própria e protegida, uma única vez, e configure um
+`android/keystore.properties` (ambos fora do Git):
 
 ```bash
 keytool -genkeypair -v -storetype PKCS12 -keystore siga-release.keystore \
@@ -146,24 +258,18 @@ keytool -genkeypair -v -storetype PKCS12 -keystore siga-release.keystore \
 ```
 
 `android/keystore.properties`:
+
 ```properties
 storeFile=../../siga-release.keystore
-storePassword=...
+storePassword=SENHA_DO_KEYSTORE
 keyAlias=siga
-keyPassword=...
+keyPassword=SENHA_DA_CHAVE
 ```
 
-Com esse arquivo presente, `assembleRelease` assina com ele; sem o arquivo,
-continua compilando com a chave de debug. Nesta sessão não há JDK/Android SDK,
-então o build e a assinatura **não foram executados** — a configuração foi
-apenas validada por leitura e testes.
-O arquivo `.apk` pronto para instalação será gerado em:
-`APK/android/app/build/outputs/apk/release/app-release.apk` (ou `debug/app-debug.apk`).
-
-Para instalar o `.apk` gerado no emulador Android via ADB:
-```bash
-adb install -r android/app/build/outputs/apk/release/app-release.apk
-```
+Com esse arquivo presente, a configuração Gradle do projeto usa a chave de
+release; sem ele, o build local permanece assinado com a chave de debug.
+Mantenha o keystore e as senhas em local seguro, com backup, e nunca os
+adicione ao repositório.
 
 ### Opção C — Gerar o `.apk` na nuvem (sem precisar do Android Studio local)
 O arquivo `eas.json` já está configurado com `"buildType": "apk"`:

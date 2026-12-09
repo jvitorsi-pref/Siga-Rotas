@@ -33,13 +33,18 @@ Tanto a **Web** quanto o **APK** podem compartilhar exatamente o mesmo servidor 
 ## Checklist para colocar em produção
 
 ### 1. Arquivos no servidor IIS
-Copie o projeto para `~/SigaApp/SigaRotas/` (incluindo `server/`, `core/`, `ocorrencias/`, `public/`, `data/`, `scripts/`, `web.config` e `webforms/ApiProxy.ashx` em `~/SigaApp/SigaRotas/ApiProxy.ashx`).
+Copie o projeto para `~/SigaApp/SigaRotas/` (incluindo `server/`, `core/`, `ocorrencias/`, `campo/`, `planejamento/` com `planejamento/vendor/fflate.js`, `public/`, `data/`, `scripts/`, `web.config` e `webforms/ApiProxy.ashx` em `~/SigaApp/SigaRotas/ApiProxy.ashx`). Ao atualizar uma implantação existente, remova eventual `planejamento/vendor/fflate.mjs` antigo.
 
 > **Zero dependências em runtime:** o servidor Node.js (`node >= 20`) usa apenas módulos nativos; **não** é necessário rodar `npm install` nem copiar `node_modules` para produção.
 
 ### 2. Manter o backend Node.js ativo em loopback (`127.0.0.1:8094`)
 Inicie o processo Node.js em loopback (sem expor porta pública extra):
 ```cmd
+scripts\siga-node.cmd ensure
+```
+Para reiniciar o backend após atualizar arquivos no servidor:
+```cmd
+scripts\siga-node.cmd stop
 scripts\siga-node.cmd ensure
 ```
 - **Sem privilégio administrativo (recomendado):** agende `scripts\siga-node.cmd ensure` no **Agendador de Tarefas do Windows** (no logon/inicialização da conta de serviço ou verificação periódica a cada 5 min — o script é idempotente e não duplica o processo se `/api/health` já responder).
@@ -110,7 +115,7 @@ Tanto o frontend Web/PWA (`public/campoWebService.js`) quanto o aplicativo Mobil
    - Compile `SigaRotasCampoDal` na camada de acesso a dados do portal (usando `Oracle.ManagedDataAccess.Client` / DAL existente da Prefeitura e a `connectionString` no `Web.config`).
    - No `SigaRotasCampo.ashx`, faça `CriarDal()` retornar a instância real de `ISigaRotasCampoDal` em vez de `MemoriaSigaRotasCampoDal` (mantida apenas para homologação sem banco).
    - Em `ResolverUsuarioAutenticado(HttpContext context)`, retorne o usuário real autenticado da sessão/FormsAuth/token do portal — o handler nunca confia em `idUsuario` enviado pelo cliente sem validação.
-3. **Configuração de pastas no IIS:** inclua também a pasta `campo/` (ao lado de `core/`, `ocorrencias/` e `public/`) no pacote publicado em `~/SigaApp/SigaRotas/`, pois Web e APK consomem as mesmas regras em `campo/*.js`.
+3. **Configuração de pastas no IIS:** inclua também as pastas `campo/` e `planejamento/` (ao lado de `core/`, `ocorrencias/` e `public/`) no pacote publicado em `~/SigaApp/SigaRotas/`, pois Web e APK consomem as mesmas regras em `campo/*.js` e `planejamento/*.js`.
 
 ---
 
