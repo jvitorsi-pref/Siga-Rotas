@@ -18,13 +18,13 @@ nenhum momento.
 
 ---
 
-**Estado atual:** o APK define a referência visual e o Web acompanha as mesmas funcionalidades. O fluxo atual usa circuitos (`A → paradas → A`), dois botões de cálculo, preenchimento automático de Endereço Digital (Plus Code) ao selecionar pontos no mapa, alternância instantânea e persistente entre **Mapa padrão** (OpenStreetMap) e **Satélite** (Esri World Imagery), zoom mais profundo com atribuição visível, ocorrências colaborativas nas vias com preferências de trajeto/rotas alternativas, exportação da rota em GPX 1.1 (download direto na Web e salvamento SAF no APK) **e operação offline-first completa** (persistência local em IndexedDB na Web e SQLite no APK, gravação e filtragem de trilha GPS real separada da rota calculada, observações vinculadas à rota com histórico de eventos, e sincronização em lote via `SigaRotasCampo.ashx` para Oracle 11g com `SDO_SRID = NULL`). Consulte [UNIFICACAO.md](docs/UNIFICACAO.md) para o histórico da unificação; as seções históricas abaixo permanecem como registro das rodadas anteriores.
+**Estado atual:** o APK define a referência visual e o Web acompanha as mesmas funcionalidades. O fluxo atual usa circuitos (`A → paradas → A`), dois botões de cálculo, preenchimento automático de Endereço Digital (Plus Code) ao selecionar pontos no mapa, alternância instantânea e persistente entre **Mapa padrão** (OpenStreetMap) e **Satélite** (Esri World Imagery), zoom mais profundo com atribuição visível, ocorrências colaborativas nas vias (fluxo pontual/por trecho em 5 passos, ícones vetoriais SVG/React Native e preferências de trajeto/rotas alternativas), cadastro local de ruas não oficiais em 1 clique, **planejamento inteligente de visitas via Excel (`.xlsx`)** em esquema simplificado de 7 colunas com prioridade automática e duas exportações (`visitas-completo-siga.xlsx` e `visitas-nao-visitados-siga.xlsx`), exportação da rota em GPX 1.1 (download direto na Web e salvamento SAF no APK), logger diagnóstico com redação LGPD e pacote `.zip` (`planejamento/vendor/fflate.js`), manual ilustrado em [manual-usuario/](manual-usuario/README.md) **e operação offline-first completa** (persistência local em IndexedDB na Web e SQLite no APK, gravação e filtragem de trilha GPS real separada da rota calculada, observações vinculadas à rota com histórico de eventos, e sincronização em lote via `SigaRotasCampo.ashx` para Oracle 11g com `SDO_SRID = NULL`). Consulte [UNIFICACAO.md](docs/UNIFICACAO.md) para o histórico da unificação; as seções históricas abaixo permanecem como registro das rodadas anteriores.
 
 ### Publicação em produção (Node.js + WebForms + Oracle 11g + APK)
 
 Consulte a seção dedicada **[33. Implementação em Produção (Arquitetura Completa)](#33-implementação-em-produção-web--apk--webforms--oracle-11g)** neste README e o guia complementar [webforms/README-WEBFORMS.md](webforms/README-WEBFORMS.md). Resumo dos quatro blocos obrigatórios em produção:
 
-1. **Backend Node.js centralizado (`127.0.0.1:8094`):** copie `server/`, `core/`, `ocorrencias/`, `campo/`, `public/`, `data/`, `scripts/`, `web.config` e os handlers `.ashx` (`ApiProxy.ashx`, `WfsProxy.ashx` e `SigaRotasCampo.ashx`). Não precisa de `npm install` nem `node_modules` em produção. Garanta a execução contínua via Agendador de Tarefas com `scripts\siga-node.cmd ensure` e permissão de escrita em `data/`.
+1. **Backend Node.js centralizado (`127.0.0.1:8094`):** copie `server/`, `core/`, `ocorrencias/`, `campo/`, `planejamento/` (incluindo `planejamento/vendor/fflate.js`), `public/`, `data/`, `scripts/`, `web.config` e os handlers `.ashx` (`ApiProxy.ashx`, `WfsProxy.ashx` e `SigaRotasCampo.ashx`). Não precisa de `npm install` nem `node_modules` em produção. Garanta a execução contínua via Agendador de Tarefas com `scripts\siga-node.cmd ensure` (reiniciando com `scripts\siga-node.cmd stop` + `ensure` após atualizações) e permissão de escrita em `data/`.
 2. **Banco Oracle 11g (`sql/oracle/`):** execute na ordem `01_tabelas_sequences_siga_rota.sql`, `02_indices_e_sdo_metadata_oracle11g.sql` (`SDO_SRID = NULL`) e `03_pkg_siga_rotas_oracle11g.sql` (`PKG_SIGA_ROTAS`).
 3. **Handlers ASP.NET WebForms (`webforms/`):** conecte a sua DAL C# real (`ISigaRotasCampoDal` / `CriarDal()` + `ResolverUsuarioAutenticado()`, seguindo `sql/oracle/04_exemplo_dal_csharp.cs`) no `SigaRotasCampo.ashx` e configure `Web.config` (`SigaRotas.NodeApiBase` / `ConnectionStrings`).
 4. **APK Android (`APK/`):** compile com `expo-sqlite` nativo embutido e defina `EXPO_PUBLIC_SIGA_API_URL` (para `.../ApiProxy.ashx`, derivando automaticamente `.../SigaRotasCampo.ashx`) ou informe a URL direto no app em **Rede viária → Configurar servidor backend**.
@@ -77,8 +77,6 @@ Consulte a seção dedicada **[33. Implementação em Produção (Arquitetura Co
   usado pela validação visual (`npm run validar:mapa`, opcional).
 
 ```bash
-cd santo-andre-routing
-
 # (opcional, mas recomendado) baixa a rede do GeoServer e grava o snapshot
 npm run fetch
 
@@ -97,13 +95,13 @@ npm start -- --check-interval 2          # verificação leve a cada 2 min
 npm start -- --deep-check-interval 120   # verificação completa a cada 2 h
 ```
 
-Abra **<http://localhost:8080/>**.
+Abra **<http://localhost:8094/>**.
 
 | Comando | O que faz |
 |---|---|
-| `npm start` | Sobe o servidor (API + interface) na porta 8080 |
-| `npm run dev` | Idem, com recarga automática (`node --watch`) |
-| `npm test` | Executa a suíte de testes (233 casos) |
+| `npm start` | Sobe o servidor (API + interface) na porta 8094 |
+| `npm run dev` | Idem, com recarga automática (`node --watch`) na porta 8094 |
+| `npm test` | Executa a suíte de testes na raiz (`test/*.test.js`; execute também `node --test APK/test/*.test.js` no APK) |
 | `npm run fetch` | Baixa a rede do GeoServer e grava `data/network.snapshot.json` |
 | `npm run fetch -- --force-pagination` | Força a paginação por faixa de ID (ver §4) |
 | `npm run inspect` | Relata a estrutura real da camada (atributos, geometrias, grafo) |
@@ -124,7 +122,7 @@ Abra **<http://localhost:8080/>**.
 | `npm run validar:modos` | Validação **visual** da nova interface de modos: os dois botões, o circuito fixo, a ordem calculada × a ordem dos cartões, o arraste, a renumeração e o Endereço Digital (ver §25) |
 | `npm run validar:offline` | **Validação da coleta de campo no navegador**: a rota salva sobrevive ao recarregamento, a coleta GPS acumula sem servidor, a coleta interrompida é recuperada e retomada, a localização de residência fica gravada com Plus Code (ver §23) |
 
-Opções do servidor: `node server/index.js --port 8080 --host 0.0.0.0`
+Opções do servidor: `node server/index.js --port 8094 --host 0.0.0.0`
 (ou as variáveis de ambiente `PORT` e `HOST`).
 
 ### Instalação Web (PWA) e ícones
@@ -2761,10 +2759,11 @@ Execute os scripts na ordem abaixo com o usuário proprietário do esquema no Or
 
 Copie os diretórios e arquivos abaixo para a pasta do subsite no IIS (ex.: `C:\inetpub\wwwroot\SigaApp\SigaRotas\`):
 
-- **Motor e API Node.js:** `server/`, `core/`, `ocorrencias/`, `campo/`, `data/`, `scripts/`, `package.json`.
+- **Motor e API Node.js:** `server/`, `core/`, `ocorrencias/`, `campo/`, `planejamento/` (incluindo `planejamento/vendor/fflate.js`), `data/`, `scripts/`, `package.json`.
   - **Não** é necessário rodar `npm install` nem copiar `node_modules/` no servidor IIS (o servidor Node.js usa apenas módulos nativos do Node.js ≥ 20).
-  - Garanta que `campo/` seja publicado junto com `core/` e `ocorrencias/`, pois o front-end Web importa os módulos compartilhados em `/campo/*.js`.
-- **Front-end Web/PWA:** `public/` e `web.config`.
+  - Garanta que `campo/` e `planejamento/` sejam publicados junto com `core/` e `ocorrencias/`, pois o front-end Web importa os módulos compartilhados em `/campo/*.js` e `/planejamento/*.js`.
+  - Se houver arquivos antigos de `fflate.mjs` em `planejamento/vendor/`, remova-os ao atualizar (o módulo agora é servido como `fflate.js`, evitando bloqueio de MIME no IIS).
+- **Front-end Web/PWA:** `public/` e `web.config` (com mapeamento MIME de `.js`, `.mjs`, `.json`, `.geojson` e `.webmanifest`).
 - **Handlers WebForms (na raiz de `~/SigaApp/SigaRotas/`):**
   - `webforms/ApiProxy.ashx` → `~/SigaApp/SigaRotas/ApiProxy.ashx`
   - `webforms/WfsProxy.ashx` → `~/SigaApp/SigaRotas/WfsProxy.ashx`
@@ -2786,7 +2785,12 @@ O arquivo `webforms/SigaRotasCampo.ashx` já implementa toda a validação de co
      ```cmd
      scripts\siga-node.cmd ensure
      ```
-   - O script é idempotente: testa `/api/health` e só inicia o processo se estiver fora. Evite iniciar `node.exe` como processo filho dentro de um `.ashx`, pois reciclagens do Application Pool do IIS encerram processos filhos.
+   - O script é idempotente: testa `/api/health` e só inicia o processo se estiver fora. Sempre que atualizar arquivos do servidor em produção, reinicie o processo para refletir imediatamente as mudanças:
+     ```cmd
+     scripts\siga-node.cmd stop
+     scripts\siga-node.cmd ensure
+     ```
+   - Evite iniciar `node.exe` como processo filho dentro de um `.ashx`, pois reciclagens do Application Pool do IIS encerram processos filhos.
 2. **Configurações no `Web.config`:**
    ```xml
    <appSettings>
@@ -2825,6 +2829,108 @@ EXPO_PUBLIC_SIGA_API_URL=https://seu-portal.santoandre.sp.gov.br/SigaApp/SigaRot
 
 - **Detecção automática de endpoints no APK:** ao informar `.../ApiProxy.ashx`, o APK envia automaticamente os cálculos/rede/ocorrências para `ApiProxy.ashx` e toda sincronização offline de rotas, GPS e observações para `.../SigaRotasCampo.ashx` (também configurável diretamente no aplicativo em **Rede viária → Configurar servidor backend**).
 - **Assinatura de loja/distribuição interna:** configure `android/keystore.properties` (fora do Git) conforme detalhado em [APK/README.md](APK/README.md).
+
+### Build local do APK no Windows (Android Gradle)
+
+Além do fluxo de build de produção acima, também é possível gerar o APK
+localmente pelo Gradle. Os passos abaixo documentam o ambiente Windows usado
+no desenvolvimento.
+
+#### 1. Pré-requisitos
+
+- Node.js compatível com o projeto (Node.js 20 ou superior).
+- JDK **17** instalado. O Gradle precisa de um JDK completo, não apenas de um
+  JRE.
+- Android SDK instalado, normalmente pelo Android Studio.
+- Dependências JavaScript instaladas na pasta `APK/`.
+- O projeto Android (`APK/android/`) já gerado.
+
+#### 2. Configurar Java e Android SDK no Prompt de Comando
+
+Abra o CMD na raiz do repositório e entre na pasta do aplicativo:
+
+```cmd
+cd APK
+npm ci
+```
+
+Configure as variáveis de ambiente na mesma janela do CMD. Os caminhos abaixo
+são os utilizados no ambiente de desenvolvimento em que este procedimento foi
+validado; ajuste-os se o JDK ou o Android SDK estiverem instalados em outro
+local:
+
+```cmd
+set JAVA_HOME=%USERPROFILE%\.jdks\ms-17.0.21.0.2
+set PATH=%JAVA_HOME%\bin;%PATH%
+
+set ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk
+set ANDROID_SDK_ROOT=%ANDROID_HOME%
+set PATH=%JAVA_HOME%\bin;%ANDROID_HOME%\platform-tools;%PATH%
+```
+
+Confira se o Java está apontando para o JDK esperado:
+
+```cmd
+java -version
+javac -version
+echo %JAVA_HOME%
+echo %ANDROID_HOME%
+```
+
+O `java` e o `javac` devem apontar para a instalação do JDK 17. Essas
+instruções com `set` valem somente para a janela atual do CMD. Para persistir
+as variáveis, configure `JAVA_HOME`, `ANDROID_HOME` e o `Path` nas Variáveis
+de Ambiente do Windows.
+
+#### 3. Configurar o caminho do Android SDK para o Gradle
+
+Verifique se existe o arquivo `APK/android/local.properties`. Se não existir,
+crie-o com o caminho do SDK:
+
+```properties
+sdk.dir=C:/Users/SEU_USUARIO/AppData/Local/Android/Sdk
+```
+
+Substitua `SEU_USUARIO` pelo usuário do Windows. Use barras `/` no caminho.
+Esse arquivo é local à máquina e não deve ser versionado.
+
+#### 4. Gerar o keystore de depuração, se necessário
+
+Se o build apresentar erro informando que o arquivo
+`android/app/debug.keystore` não foi encontrado, gere-o uma única vez:
+
+```cmd
+cd android\app
+
+keytool -genkeypair -v -storetype JKS -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+```
+
+O aviso do `keytool` recomendando PKCS12 é informativo; não impede a geração
+do arquivo JKS. Não gere novamente o keystore se ele já existir.
+
+> **Atenção:** esse keystore é de depuração e usa credenciais padrão. Serve
+> para o fluxo local configurado para assinatura `debug`; não deve ser usado
+> como chave de publicação na Play Store. Para distribuição, configure uma
+> chave de release protegida e siga as instruções de
+> [APK/README.md](APK/README.md). Não versione keystores nem senhas.
+
+#### 5. Compilar o APK
+
+A partir da pasta `APK/android`, execute:
+
+```cmd
+gradlew.bat assembleRelease
+```
+
+Se a compilação terminar com `BUILD SUCCESSFUL`, o arquivo será gerado em:
+
+```text
+APK/android/app/build/outputs/apk/release/app-release.apk
+```
+
+Warnings de bibliotecas ou do Android SDK não significam necessariamente
+falha. O que determina o resultado é o término do Gradle: `BUILD SUCCESSFUL`
+ou `BUILD FAILED`, seguido da primeira mensagem de erro relevante.
 
 ### Passo 6 — Backup e checklist de validação pós-implantação
 
