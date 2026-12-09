@@ -6,7 +6,7 @@ import { COLORS } from '../src/theme/colors.js';
 import * as modeloVisitas from '../src/planejamento/modeloVisitas.js';
 import * as planejamentoVisitas from '../src/planejamento/planejamentoVisitas.js';
 import { parseXlsxBuffer } from '../src/planejamento/xlsxCodec.js';
-import { strToU8, zipSync } from '../../planejamento/vendor/fflate.mjs';
+import { strToU8, zipSync } from '../../planejamento/vendor/fflate.js';
 import { bytesParaBase64 } from '../src/utils/zip.js';
 import {
   base64ParaBytes,

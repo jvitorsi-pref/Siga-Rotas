@@ -14,7 +14,7 @@
  *    linhas em branco iniciais.
  */
 
-import { strFromU8, strToU8, unzipSync, zipSync } from './vendor/fflate.mjs';
+import { strFromU8, strToU8, unzipSync, zipSync } from './vendor/fflate.js';
 import { formatarDataIsoDia, formatarDataPtBr } from './modeloVisitas.js';
 
 function normalizarBytes(entrada) {

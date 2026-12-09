@@ -463,8 +463,10 @@ describe('Melhorias estruturais Web/Node/Server', () => {
       const rota = fila.shift();
       if (visitados.has(rota)) continue;
       visitados.add(rota);
+      assert.equal(rota.endsWith('.mjs'), false, `Módulo navegador não deve usar extensão .mjs (incompatível com IIS padrão): ${rota}`);
       const r = await fetch(baseUrl + rota);
       assert.equal(r.status, 200, `Recurso estático ausente no servidor: ${rota}`);
+      assert.match(r.headers.get('content-type') || '', /javascript/i, `MIME inválido para ${rota}`);
       const codigo = await r.text();
       for (const m of codigo.matchAll(/(?:import\s+(?:[\s\S]*?from\s+)?|import\s*\()['"]([^'"]+)['"]/g)) {
         const spec = m[1];
@@ -474,7 +476,7 @@ describe('Melhorias estruturais Web/Node/Server', () => {
       }
     }
     assert.equal(visitados.has('/campo/pacoteLogs.js'), true);
-    assert.equal(visitados.has('/planejamento/vendor/fflate.mjs'), true);
+    assert.equal(visitados.has('/planejamento/vendor/fflate.js'), true);
   });
 
   it('5. Seleção em 1 clique preserva LineString/MultiLineString completo e não mescla feições COD_LOG 0', async () => {
