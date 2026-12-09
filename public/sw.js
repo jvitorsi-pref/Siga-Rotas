@@ -12,7 +12,7 @@
    esqueleto salvo é usado.
    ========================================================================== */
 
-const CACHE = 'siga-rotas-v24';
+const CACHE = 'siga-rotas-v25';
 
 /** Arquivos do esqueleto do aplicativo. */
 const ESQUELETO = [
@@ -38,7 +38,7 @@ const ESQUELETO = [
   '/planejamento/xlsxCodec.js',
   '/planejamento/importadorExcel.js',
   '/planejamento/planejamentoVisitas.js',
-  '/planejamento/vendor/fflate.mjs',
+  '/planejamento/vendor/fflate.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

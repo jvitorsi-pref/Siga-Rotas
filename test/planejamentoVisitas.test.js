@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { zipSync, strToU8 } from '../planejamento/vendor/fflate.mjs';
+import { zipSync, strToU8 } from '../planejamento/vendor/fflate.js';
 
 import {
   STATUS_VISITA,
@@ -380,7 +380,7 @@ test('SQLite real persiste plano de visitas + pacientes e servidor serve /planej
   t.after(() => new Promise((r) => srv.close(r)));
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { port } = srv.address();
-  for (const mod of ['modeloVisitas.js', 'xlsxCodec.js', 'importadorExcel.js', 'planejamentoVisitas.js', 'vendor/fflate.mjs']) {
+  for (const mod of ['modeloVisitas.js', 'xlsxCodec.js', 'importadorExcel.js', 'planejamentoVisitas.js', 'vendor/fflate.js']) {
     const resp = await fetch(`http://127.0.0.1:${port}/planejamento/${mod}`);
     assert.equal(resp.status, 200, `/planejamento/${mod} deve estar acessível`);
   }
@@ -757,6 +757,7 @@ test('Interface Web e APK mantêm modal do mapa e 4 ações exclusivas na aba Pl
   assert.match(appJs, /abrirModalDetalheVisitaWeb/);
   assert.match(appJs, /descreverDetalhesVisita/);
   assert.match(appJs, /data-visit-move="up"[\s\S]*data-visit-move="down"[\s\S]*data-visit-replace-start="1"[\s\S]*data-visit-plan-remove="1"/);
-  assert.match(swJs, /siga-rotas-v24/);
+  assert.match(swJs, /siga-rotas-v25/);
+  assert.doesNotMatch(swJs, /fflate\.mjs/);
 });
 

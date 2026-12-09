@@ -9,7 +9,7 @@
  *  - manifest.json
  */
 
-import { zipSync } from '../planejamento/vendor/fflate.mjs';
+import { zipSync } from '../planejamento/vendor/fflate.js';
 import { exportarOcorrenciasGeoJson } from '../ocorrencias/regras.js';
 import { formatarLogsTexto } from './loggerSistema.js';
 import { exportarRuasNaoOficiaisGeoJson } from './ruasNaoOficiais.js';
